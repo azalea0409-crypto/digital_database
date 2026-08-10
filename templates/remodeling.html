@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% block title %}리모델링 전후비교{% endblock %}
+{% block content %}
+<h1>리모델링 전후 기밀성능 비교</h1>
+<p class="subtitle">동일 건물의 리모델링 전/후 기밀성능(ACH)을 기록하고 개선효과를 분석합니다.</p>
+
+<div class="chart-grid">
+  <div class="card">
+    <h2>건물별 리모델링 전 · 후 ACH</h2>
+    <div class="chart-wrap"><canvas id="beforeAfterChart"></canvas></div>
+  </div>
+  <div class="card">
+    <h2>건물별 개선율(%)</h2>
+    <div class="chart-wrap"><canvas id="improvementChart"></canvas></div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="section-actions">
+    <h2 style="margin:0;">데이터 목록</h2>
+    <a class="btn secondary" href="{{ url_for('remodeling_export') }}">엑셀로 내보내기</a>
+  </div>
+
+  <div class="toolbar">
+    <form method="post" action="{{ url_for('remodeling_upload') }}" enctype="multipart/form-data">
+      <input type="file" name="file" accept=".xlsx,.xls" required>
+      <button type="submit">엑셀 업로드</button>
+    </form>
+  </div>
+
+  <details style="margin-bottom:16px;">
+    <summary style="cursor:pointer; color: var(--series-1); font-size:13px;">+ 직접 입력으로 새 사례 추가</summary>
+    <form method="post" action="{{ url_for('remodeling_add') }}" class="add-form" style="margin-top:14px;">
+      <div class="field"><label>건물번호 (비워두면 자동)</label><input type="number" name="building_no"></div>
+      <div class="field wide"><label>주소</label><input type="text" name="address"></div>
+      <div class="field"><label>연면적 [㎡]</label><input type="number" step="0.01" name="floor_area"></div>
+      <div class="field"><label>부피 [㎥]</label><input type="number" step="0.01" name="volume"></div>
+      <div class="field"><label>외피면적 [㎡]</label><input type="number" step="0.01" name="envelope_area"></div>
+      <div class="field"><label>리모델링전 ACH</label><input type="number" step="0.01" name="ach_before"></div>
+      <div class="field"><label>리모델링후 ACH</label><input type="number" step="0.01" name="ach_after"></div>
+      <div class="field wide"><label>리모델링 부위</label><input type="text" name="remodel_parts"></div>
+      <div class="field wide"><label>비고</label><textarea name="note" rows="2"></textarea></div>
+      <div class="add-form-actions" style="grid-column: 1/-1;">
+        <button type="submit">추가</button>
+      </div>
+    </form>
+  </details>
+
+  <div class="table-scroll">
+  <table>
+    <thead>
+      <tr>
+        <th>건물번호</th><th>주소</th><th>연면적</th><th>부피</th><th>외피면적</th>
+        <th>전 ACH</th><th>후 ACH</th><th>개선율</th><th>리모델링 부위</th><th>비고</th><th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for m in rows %}
+      <tr>
+        <td>{{ m.building_no if m.stage_order == 0 else '' }}{% if m.stage_order %}<span class="muted">└ {{ m.stage_order }}단계</span>{% endif %}</td>
+        <td class="tag-list" style="white-space:normal; max-width:220px;">{{ m.address or '' }}</td>
+        <td>{{ m.floor_area or '' }}</td>
+        <td>{{ m.volume or '' }}</td>
+        <td>{{ m.envelope_area or '' }}</td>
+        <td>{{ m.ach_before if m.ach_before is not none else '' }}</td>
+        <td>{{ m.ach_after if m.ach_after is not none else '' }}</td>
+        <td>
+          {% if m.improvement_rate is not none %}
+            <span class="badge {{ 'good' if m.improvement_rate >= 0 else 'warn' }}">{{ m.improvement_rate }}%</span>
+          {% endif %}
+        </td>
+        <td class="tag-list" style="white-space:normal; max-width:220px;">{{ m.remodel_parts or '' }}</td>
+        <td class="tag-list" style="white-space:normal; max-width:180px;">{{ m.note or '' }}</td>
+        <td>
+          <form method="post" action="{{ url_for('remodeling_delete', cid=m.id) }}" onsubmit="return confirm('삭제하시겠습니까?');">
+            <button type="submit" class="secondary" style="padding:4px 8px; font-size:11px;">삭제</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+
+<script>
+const seriesBlue = getComputedStyle(document.documentElement).getPropertyValue('--series-1').trim();
+const seriesOrange = getComputedStyle(document.documentElement).getPropertyValue('--series-2').trim();
+const good = getComputedStyle(document.documentElement).getPropertyValue('--good').trim();
+const critical = getComputedStyle(document.documentElement).getPropertyValue('--critical').trim();
+const gridline = getComputedStyle(document.documentElement).getPropertyValue('--gridline').trim();
+const textMuted = getComputedStyle(document.documentElement).getPropertyValue('--text-muted').trim();
+Chart.defaults.font.family = "system-ui, -apple-system, 'Segoe UI', sans-serif";
+Chart.defaults.color = textMuted;
+Chart.defaults.borderColor = gridline;
+
+fetch("{{ url_for('api_remodeling_chart_data') }}").then(r => r.json()).then(d => {
+  new Chart(document.getElementById('beforeAfterChart'), {
+    type: 'bar',
+    data: {
+      labels: d.labels,
+      datasets: [
+        { label: '리모델링 전', data: d.before, backgroundColor: seriesOrange, borderRadius: 3 },
+        { label: '리모델링 후', data: d.after, backgroundColor: seriesBlue, borderRadius: 3 }
+      ]
+    },
+    options: {
+      plugins: { legend: { position: 'bottom' } },
+      scales: {
+        x: { ticks: { autoSkip: true, maxRotation: 60, minRotation: 0 } },
+        y: { beginAtZero: true, title: { display: true, text: 'ACH [h⁻¹]' } }
+      }
+    }
+  });
+
+  new Chart(document.getElementById('improvementChart'), {
+    type: 'bar',
+    data: {
+      labels: d.labels,
+      datasets: [{
+        label: '개선율(%)',
+        data: d.improvement,
+        backgroundColor: d.improvement.map(v => v >= 0 ? good : critical),
+        borderRadius: 3
+      }]
+    },
+    options: {
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { ticks: { autoSkip: true, maxRotation: 60, minRotation: 0 } },
+        y: {}
+      }
+    }
+  });
+});
+</script>
+{% endblock %}

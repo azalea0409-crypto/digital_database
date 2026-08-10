@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: airtightness-tracker
+    env: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT
+    envVars:
+      - key: DATA_DIR
+        value: /var/data
+      - key: SECRET_KEY
+        generateValue: true
+      - key: FLASK_DEBUG
+        value: "0"
+    disk:
+      name: airtightness-data
+      mountPath: /var/data
+      sizeGB: 1

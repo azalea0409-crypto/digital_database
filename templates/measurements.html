@@ -1,0 +1,373 @@
+{% extends "base.html" %}
+{% block title %}기밀성능 (신축){% endblock %}
+{% block content %}
+<h1>기밀성능 (신축)</h1>
+<p class="subtitle">전체 {{ total }}건 누적 · 직접 입력하거나 엑셀 파일을 업로드해 데이터를 계속 쌓을 수 있습니다.</p>
+
+<div class="card">
+  <h2>진단하기</h2>
+  <div class="diagnose-wrap">
+    <div class="diagnose-sidebar">
+      <div class="diagnose-field-label">준공연도 선택</div>
+      <div class="radio-group" id="yearBucketGroup">
+        {% for b in year_buckets %}
+        <label class="radio-option">
+          <input type="radio" name="yearBucket" value="{{ b.code }}" {{ 'checked' if loop.first }}>
+          {{ b.label }}
+        </label>
+        {% endfor %}
+      </div>
+
+      <div class="diagnose-field-label">기밀 성능 값</div>
+      <div class="diagnose-input-wrap">
+        <input type="number" step="0.01" id="diagnoseValueInput" placeholder="기밀 성능 값">
+        <span class="unit-suffix">h⁻¹</span>
+      </div>
+
+      <button type="button" class="btn-good" id="diagnoseBtn">진단하기</button>
+    </div>
+
+    <div class="diagnose-result">
+      <div id="diagnosePlaceholder" class="diagnose-placeholder">옵션 선택 후 진단하기 버튼을 눌러주세요.</div>
+      <div id="diagnoseOutput" style="display:none;">
+        <div class="diagnose-headline">당신의 <strong>기밀 성능</strong>은</div>
+        <div class="diagnose-value"><span id="diagnoseValueText">-</span><span class="unit">h⁻¹</span> 입니다.</div>
+        <div class="diagnose-stats">
+          <span class="badge good" id="diagnoseGradeBadge">-</span>
+          <span id="diagnoseStatsText"></span>
+        </div>
+      </div>
+      <div class="diagnose-chart-title">준공연도별 기밀성능 범위 (단위: h⁻¹ ACH50)</div>
+      <div class="chart-wrap" style="height:320px;"><canvas id="boxplotChart"></canvas></div>
+    </div>
+  </div>
+</div>
+
+<div class="chart-grid">
+  <div class="card">
+    <h2>구조별 평균 ACH50 (건수 상위 10개)</h2>
+    <div class="chart-wrap"><canvas id="structureChart"></canvas></div>
+  </div>
+  <div class="card">
+    <h2>준공연도별 ACH50</h2>
+    <div class="chart-wrap"><canvas id="yearChart"></canvas></div>
+  </div>
+  <div class="card">
+    <h2>WWR(창면적비) vs ACH50</h2>
+    <div class="chart-wrap"><canvas id="wwrChart"></canvas></div>
+  </div>
+  <div class="card">
+    <h2>A/V(체적대비 표면적) vs ACH50</h2>
+    <div class="chart-wrap"><canvas id="avChart"></canvas></div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="section-actions">
+    <h2 style="margin:0;">데이터 목록 (최근 500건)</h2>
+    <div style="display:flex; gap:8px;">
+      <a class="btn secondary" href="{{ url_for('measurements_export') }}">엑셀로 내보내기</a>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <form method="get">
+      <select name="structure" onchange="this.form.submit()">
+        <option value="">구조 전체</option>
+        {% for s in structures %}
+        <option value="{{ s }}" {{ 'selected' if request.args.get('structure') == s }}>{{ s }}</option>
+        {% endfor %}
+      </select>
+      <input type="number" name="year_from" placeholder="측정연도 ≥" value="{{ request.args.get('year_from', '') }}" style="width:120px;" onchange="this.form.submit()">
+    </form>
+
+    <form method="post" action="{{ url_for('measurements_upload') }}" enctype="multipart/form-data">
+      <input type="file" name="file" accept=".xlsx,.xls" required>
+      <button type="submit">엑셀 업로드</button>
+    </form>
+  </div>
+
+  <details style="margin-bottom:16px;">
+    <summary style="cursor:pointer; color: var(--series-1); font-size:13px;">+ 직접 입력으로 새 데이터 추가</summary>
+    <form method="post" action="{{ url_for('measurements_add') }}" class="add-form" style="margin-top:14px;">
+      <div class="field"><label>CODE</label><input type="text" name="code"></div>
+      <div class="field wide"><label>실측주소 / 출처</label><input type="text" name="source"></div>
+      <div class="field"><label>준공연도</label><input type="number" name="built_year"></div>
+      <div class="field"><label>측정연도</label><input type="number" name="measured_year"></div>
+      <div class="field"><label>연면적 [㎡]</label><input type="number" step="0.01" name="floor_area"></div>
+      <div class="field"><label>층고 [m]</label><input type="number" step="0.01" name="floor_height"></div>
+      <div class="field"><label>부피 [㎥]</label><input type="number" step="0.01" name="volume"></div>
+      <div class="field"><label>A/V</label><input type="number" step="0.0001" name="av_ratio"></div>
+      <div class="field"><label>WWR [%]</label><input type="number" step="0.01" name="wwr"></div>
+      <div class="field"><label>기밀성능 ACH50 [h⁻¹] *</label><input type="number" step="0.01" name="ach50"></div>
+      <div class="field"><label>구조</label><input type="text" name="structure"></div>
+      <div class="field"><label>창종류</label><input type="text" name="window_type"></div>
+      <div class="add-form-actions" style="grid-column: 1/-1;">
+        <button type="submit">추가</button>
+      </div>
+    </form>
+  </details>
+
+  <div class="table-scroll">
+  <table>
+    <thead>
+      <tr>
+        <th>CODE</th><th>실측주소/출처</th><th>준공</th><th>측정연도</th><th>연면적</th>
+        <th>층고</th><th>부피</th><th>A/V</th><th>WWR</th><th>ACH50</th><th>구조</th><th>창종류</th><th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for m in rows %}
+      <tr>
+        <td>{{ m.code or '' }}</td>
+        <td class="tag-list" style="white-space:normal; max-width:280px;">{{ m.source or '' }}</td>
+        <td>{{ m.built_year or '' }}</td>
+        <td>{{ m.measured_year or '' }}</td>
+        <td>{{ m.floor_area or '' }}</td>
+        <td>{{ m.floor_height or '' }}</td>
+        <td>{{ m.volume or '' }}</td>
+        <td>{{ '%.2f'|format(m.av_ratio) if m.av_ratio is not none else '' }}</td>
+        <td>{{ m.wwr or '' }}</td>
+        <td><strong>{{ m.ach50 or '' }}</strong></td>
+        <td>{{ m.structure or '' }}</td>
+        <td>{{ m.window_type or '' }}</td>
+        <td>
+          <form method="post" action="{{ url_for('measurements_delete', mid=m.id) }}" onsubmit="return confirm('삭제하시겠습니까?');">
+            <button type="submit" class="secondary" style="padding:4px 8px; font-size:11px;">삭제</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+
+<script>
+const seriesBlue = getComputedStyle(document.documentElement).getPropertyValue('--series-1').trim();
+const seriesOrange = getComputedStyle(document.documentElement).getPropertyValue('--series-2').trim();
+const seriesAqua = getComputedStyle(document.documentElement).getPropertyValue('--series-3').trim();
+const gridline = getComputedStyle(document.documentElement).getPropertyValue('--gridline').trim();
+const textMuted = getComputedStyle(document.documentElement).getPropertyValue('--text-muted').trim();
+Chart.defaults.font.family = "system-ui, -apple-system, 'Segoe UI', sans-serif";
+Chart.defaults.color = textMuted;
+Chart.defaults.borderColor = gridline;
+
+fetch("{{ url_for('api_measurements_chart_data') }}").then(r => r.json()).then(d => {
+  new Chart(document.getElementById('structureChart'), {
+    type: 'bar',
+    data: { labels: d.structure_labels, datasets: [{ label: '평균 ACH50', data: d.structure_avg, backgroundColor: seriesBlue, borderRadius: 4 }] },
+    options: {
+      plugins: {
+        legend: { display: false },
+        tooltip: { callbacks: { afterLabel: (ctx) => `표본 수: ${d.structure_count[ctx.dataIndex]}` } }
+      },
+      scales: { y: { beginAtZero: true, title: { display: true, text: 'ACH50 [h⁻¹]' } } }
+    }
+  });
+
+  new Chart(document.getElementById('yearChart'), {
+    type: 'scatter',
+    data: { datasets: [{ label: '건물', data: d.year_ach, backgroundColor: seriesBlue, pointRadius: 4 }] },
+    options: {
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { title: { display: true, text: '준공연도' } },
+        y: { title: { display: true, text: 'ACH50 [h⁻¹]' }, beginAtZero: true }
+      }
+    }
+  });
+
+  new Chart(document.getElementById('wwrChart'), {
+    type: 'scatter',
+    data: { datasets: [{ label: '건물', data: d.wwr_ach, backgroundColor: seriesAqua, pointRadius: 4 }] },
+    options: {
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { title: { display: true, text: 'WWR [%]' } },
+        y: { title: { display: true, text: 'ACH50 [h⁻¹]' }, beginAtZero: true }
+      }
+    }
+  });
+
+  new Chart(document.getElementById('avChart'), {
+    type: 'scatter',
+    data: { datasets: [{ label: '건물', data: d.av_ach, backgroundColor: seriesOrange, pointRadius: 4 }] },
+    options: {
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { title: { display: true, text: 'A/V' } },
+        y: { title: { display: true, text: 'ACH50 [h⁻¹]' }, beginAtZero: true }
+      }
+    }
+  });
+});
+</script>
+
+<script src="{{ url_for('static', filename='js/chartjs-chart-boxplot.umd.min.js') }}"></script>
+<script>
+(function () {
+  const seriesGood = getComputedStyle(document.documentElement).getPropertyValue('--good').trim();
+  const seriesBlue2 = getComputedStyle(document.documentElement).getPropertyValue('--series-1').trim();
+  const critical = getComputedStyle(document.documentElement).getPropertyValue('--critical').trim();
+  const gridline2 = getComputedStyle(document.documentElement).getPropertyValue('--gridline').trim();
+
+  let boxplotChart = null;
+  let bucketData = null;      // { labels, codes, values: {code: [...]} }
+  let selectedIndex = 0;
+  let markerPoint = null;     // {x, y} or null
+
+  // 선택된 준공연도 구간 배경을 분홍색으로 강조하는 플러그인
+  const highlightPlugin = {
+    id: 'bucketHighlight',
+    beforeDatasetsDraw(chart) {
+      const xScale = chart.scales.x;
+      if (!xScale || selectedIndex == null) return;
+      const ctx = chart.ctx;
+      const half = xScale.width / xScale.ticks.length / 2;
+      const cx = xScale.getPixelForValue(selectedIndex);
+      ctx.save();
+      ctx.fillStyle = 'rgba(208, 59, 59, 0.07)';
+      ctx.fillRect(cx - half, chart.chartArea.top, half * 2, chart.chartArea.bottom - chart.chartArea.top);
+      ctx.restore();
+    }
+  };
+
+  // 진단값 마커 + 라벨을 그리는 플러그인 (참고 사이트의 빨간 원+말풍선 스타일)
+  const markerPlugin = {
+    id: 'valueMarker',
+    afterDatasetsDraw(chart) {
+      if (!markerPoint) return;
+      const xScale = chart.scales.x, yScale = chart.scales.y;
+      const px = xScale.getPixelForValue(markerPoint.x);
+      const py = yScale.getPixelForValue(markerPoint.y);
+      const ctx = chart.ctx;
+      ctx.save();
+
+      // marker dot
+      ctx.beginPath();
+      ctx.arc(px, py, 5, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = critical;
+      ctx.lineWidth = 2;
+      ctx.fill();
+      ctx.stroke();
+
+      // pill label
+      const text = markerPoint.label;
+      ctx.font = '600 11px system-ui, -apple-system, sans-serif';
+      const textWidth = ctx.measureText(text).width;
+      const padX = 7, padY = 4;
+      const pillW = textWidth + padX * 2, pillH = 18;
+      const pillX = px - pillW / 2, pillY = py - 12 - pillH;
+
+      ctx.beginPath();
+      const r = 4;
+      ctx.moveTo(pillX + r, pillY);
+      ctx.arcTo(pillX + pillW, pillY, pillX + pillW, pillY + pillH, r);
+      ctx.arcTo(pillX + pillW, pillY + pillH, pillX, pillY + pillH, r);
+      ctx.arcTo(pillX, pillY + pillH, pillX, pillY, r);
+      ctx.arcTo(pillX, pillY, pillX + pillW, pillY, r);
+      ctx.closePath();
+      ctx.fillStyle = critical;
+      ctx.fill();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, px, pillY + pillH / 2 + 1);
+      ctx.restore();
+    }
+  };
+
+  function renderBoxplot() {
+    if (!bucketData) return;
+    const ctx = document.getElementById('boxplotChart');
+    if (boxplotChart) boxplotChart.destroy();
+    boxplotChart = new Chart(ctx, {
+      type: 'boxplot',
+      data: {
+        labels: bucketData.labels,
+        datasets: [{
+          label: 'ACH50 분포',
+          data: bucketData.codes.map(c => bucketData.values[c] || []),
+          backgroundColor: seriesGood,
+          lowerBackgroundColor: seriesBlue2,
+          borderColor: '#00000022',
+          borderWidth: 1,
+          medianColor: '#ffffff',
+          outlierRadius: 0,
+          itemRadius: 0,
+          coef: 100
+        }]
+      },
+      options: {
+        plugins: { legend: { display: false }, tooltip: { enabled: true } },
+        scales: {
+          y: { beginAtZero: true, title: { display: true, text: 'ACH50 [h⁻¹]' } }
+        }
+      },
+      plugins: [highlightPlugin, markerPlugin]
+    });
+  }
+
+  function loadBucketData() {
+    return fetch("{{ url_for('api_measurements_year_buckets') }}").then(r => r.json()).then(d => {
+      bucketData = {
+        labels: d.buckets.map(b => b.label),
+        codes: d.buckets.map(b => b.code),
+        values: Object.fromEntries(d.buckets.map(b => [b.code, b.values]))
+      };
+      renderBoxplot();
+    });
+  }
+
+  function selectedBucketCode() {
+    const checked = document.querySelector('input[name="yearBucket"]:checked');
+    return checked ? checked.value : null;
+  }
+
+  document.getElementById('yearBucketGroup').addEventListener('change', () => {
+    const code = selectedBucketCode();
+    selectedIndex = bucketData ? bucketData.codes.indexOf(code) : 0;
+    markerPoint = null;
+    document.getElementById('diagnoseOutput').style.display = 'none';
+    document.getElementById('diagnosePlaceholder').style.display = 'block';
+    renderBoxplot();
+  });
+
+  document.getElementById('diagnoseBtn').addEventListener('click', () => {
+    const code = selectedBucketCode();
+    const value = parseFloat(document.getElementById('diagnoseValueInput').value);
+    if (!code || Number.isNaN(value)) {
+      alert('준공연도와 기밀 성능 값을 입력해 주세요.');
+      return;
+    }
+    fetch(`{{ url_for('api_measurements_diagnose') }}?bucket=${code}&value=${value}`)
+      .then(r => r.json())
+      .then(d => {
+        if (!d.n) {
+          alert('해당 준공연도 구간에는 아직 비교할 데이터가 없습니다.');
+          return;
+        }
+        document.getElementById('diagnosePlaceholder').style.display = 'none';
+        document.getElementById('diagnoseOutput').style.display = 'block';
+        document.getElementById('diagnoseValueText').textContent = value;
+        const badge = document.getElementById('diagnoseGradeBadge');
+        badge.textContent = d.grade;
+        badge.className = 'badge ' + d.grade_class;
+        document.getElementById('diagnoseStatsText').textContent =
+          `이 구간 사례 ${d.n}건 중 상위 ${d.top_percent}% (구간 평균 ${d.avg} h⁻¹)`;
+
+        selectedIndex = bucketData.codes.indexOf(code);
+        markerPoint = { x: selectedIndex, y: value, label: String(value) };
+        renderBoxplot();
+      });
+  });
+
+  loadBucketData().then(() => {
+    selectedIndex = 0;
+  });
+})();
+</script>
+{% endblock %}

@@ -1,0 +1,382 @@
+"""
+기밀성능 데이터베이스 & 리모델링 전후비교 분석 웹앱
+
+- 신축/기존 실측 데이터: 직접 입력 + 엑셀 업로드로 계속 누적, 그래프로 분석
+- 리모델링 전후비교 데이터: 건물별 리모델링 전/후 기밀성능을 기록하고 개선효과 분석
+
+실행: python app.py  (기본 http://localhost:5000)
+데이터 위치: 환경변수 DATA_DIR (기본값 ./data) 안의 app.db
+  -> Render 배포 시 DATA_DIR=/var/data 로 설정하면 영구 디스크에 저장되어
+     코드 재배포와 완전히 분리됩니다.
+"""
+import io
+import os
+from datetime import datetime
+
+from flask import Flask, render_template, request, redirect, url_for, jsonify, send_file, flash
+
+from models import db, Measurement, RemodelingCase
+from migrate import run_auto_migrate
+import importer
+
+DATA_DIR = os.environ.get("DATA_DIR", os.path.join(os.path.dirname(__file__), "data"))
+os.makedirs(DATA_DIR, exist_ok=True)
+DB_PATH = os.path.join(DATA_DIR, "app.db")
+
+# 준공연도 구간 (참고 사이트 기준) - 진단하기 기능에서 사용
+YEAR_BUCKETS = [
+    {"code": "pre1987", "label": "1987년 이전", "min": None, "max": 1987},
+    {"code": "1988-2000", "label": "1988 ~ 2000", "min": 1988, "max": 2000},
+    {"code": "2001-2010", "label": "2001 ~ 2010", "min": 2001, "max": 2010},
+    {"code": "2011-2017", "label": "2011 ~ 2017", "min": 2011, "max": 2017},
+    {"code": "2018-2030", "label": "2018 ~ 2030", "min": 2018, "max": 2030},
+]
+
+
+def _bucket_by_code(code):
+    for b in YEAR_BUCKETS:
+        if b["code"] == code:
+            return b
+    return None
+
+
+def _rows_in_bucket(bucket):
+    q = Measurement.query.filter(Measurement.ach50.isnot(None), Measurement.built_year.isnot(None))
+    if bucket["min"] is not None:
+        q = q.filter(Measurement.built_year >= bucket["min"])
+    if bucket["max"] is not None:
+        q = q.filter(Measurement.built_year <= bucket["max"])
+    return q.all()
+
+app = Flask(__name__)
+app.config["SQLALCHEMY_DATABASE_URI"] = f"sqlite:///{DB_PATH}"
+app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+app.secret_key = os.environ.get("SECRET_KEY", "dev-secret-change-in-production")
+
+db.init_app(app)
+run_auto_migrate(app, db)
+
+
+# ---------------------------------------------------------------- 공통 ----
+@app.route("/")
+def index():
+    return redirect(url_for("measurements_list"))
+
+
+@app.route("/indoor")
+def indoor_placeholder():
+    return render_template("indoor.html")
+
+
+# ------------------------------------------------------- 신축 실측 DB ----
+@app.route("/measurements")
+def measurements_list():
+    q = Measurement.query
+    structure = request.args.get("structure")
+    if structure:
+        q = q.filter(Measurement.structure == structure)
+    year_from = request.args.get("year_from", type=int)
+    if year_from:
+        q = q.filter(Measurement.measured_year >= year_from)
+    rows = q.order_by(Measurement.id.desc()).limit(500).all()
+
+    structures = [
+        s[0] for s in db.session.query(Measurement.structure).distinct()
+        if s[0]
+    ]
+    return render_template(
+        "measurements.html",
+        rows=rows,
+        structures=sorted(structures),
+        total=Measurement.query.count(),
+        year_buckets=YEAR_BUCKETS,
+    )
+
+
+@app.route("/measurements/add", methods=["POST"])
+def measurements_add():
+    from models import to_float, to_int, to_str
+
+    m = Measurement(
+        code=to_str(request.form.get("code")),
+        source=to_str(request.form.get("source")),
+        built_year=to_int(request.form.get("built_year")),
+        measured_year=to_int(request.form.get("measured_year")),
+        floor_area=to_float(request.form.get("floor_area")),
+        floor_height=to_float(request.form.get("floor_height")),
+        volume=to_float(request.form.get("volume")),
+        av_ratio=to_float(request.form.get("av_ratio")),
+        wwr=to_float(request.form.get("wwr")),
+        ach50=to_float(request.form.get("ach50")),
+        structure=to_str(request.form.get("structure")),
+        window_type=to_str(request.form.get("window_type")),
+    )
+    db.session.add(m)
+    db.session.commit()
+    flash("측정 데이터가 추가되었습니다.", "success")
+    return redirect(url_for("measurements_list"))
+
+
+@app.route("/measurements/<int:mid>/delete", methods=["POST"])
+def measurements_delete(mid):
+    m = Measurement.query.get_or_404(mid)
+    db.session.delete(m)
+    db.session.commit()
+    flash("삭제되었습니다.", "success")
+    return redirect(url_for("measurements_list"))
+
+
+@app.route("/measurements/upload", methods=["POST"])
+def measurements_upload():
+    file = request.files.get("file")
+    if not file or file.filename == "":
+        flash("엑셀 파일을 선택해 주세요.", "error")
+        return redirect(url_for("measurements_list"))
+    try:
+        added, skipped, errors = importer.import_measurements(file)
+        msg = f"{added}건 추가, {skipped}건 건너뜀"
+        if errors:
+            msg += f" (오류 {len(errors)}건)"
+        flash(msg, "success" if not errors else "warning")
+    except Exception as e:  # noqa: BLE001
+        flash(f"업로드 실패: {e}", "error")
+    return redirect(url_for("measurements_list"))
+
+
+@app.route("/measurements/export.xlsx")
+def measurements_export():
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["CODE", "실측주소/출처", "준공연도", "측정연도", "연면적", "층고", "부피",
+               "A/V", "WWR", "기밀성능(ACH50)", "구조", "창종류"])
+    for m in Measurement.query.order_by(Measurement.id).all():
+        ws.append([m.code, m.source, m.built_year, m.measured_year, m.floor_area,
+                   m.floor_height, m.volume, m.av_ratio, m.wwr, m.ach50,
+                   m.structure, m.window_type])
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return send_file(buf, as_attachment=True, download_name="기밀성능_측정DB.xlsx",
+                      mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@app.route("/api/measurements/chart-data")
+def api_measurements_chart_data():
+    rows = Measurement.query.all()
+
+    def bucket_hist(values, bin_size=1.0, max_bin=20.0):
+        buckets = {}
+        for v in values:
+            if v is None:
+                continue
+            b = min(int(v // bin_size) * bin_size, max_bin)
+            buckets[b] = buckets.get(b, 0) + 1
+        labels = sorted(buckets.keys())
+        return [f"{int(l)}~{int(l+bin_size)}" for l in labels], [buckets[l] for l in labels]
+
+    ach_values = [m.ach50 for m in rows if m.ach50 is not None]
+    hist_labels, hist_counts = bucket_hist(ach_values)
+
+    by_structure = {}
+    for m in rows:
+        key = m.structure or "미상"
+        if m.ach50 is None:
+            continue
+        by_structure.setdefault(key, []).append(m.ach50)
+    structure_labels = sorted(by_structure.keys(), key=lambda k: -len(by_structure[k]))[:10]
+    structure_avg = [round(sum(by_structure[k]) / len(by_structure[k]), 2) for k in structure_labels]
+    structure_count = [len(by_structure[k]) for k in structure_labels]
+
+    year_ach = [
+        {"x": m.built_year, "y": m.ach50}
+        for m in rows if m.built_year and m.ach50 is not None and 1900 < m.built_year <= datetime.now().year
+    ]
+    wwr_ach = [
+        {"x": m.wwr, "y": m.ach50}
+        for m in rows if m.wwr is not None and m.ach50 is not None
+    ]
+    av_ach = [
+        {"x": m.av_ratio, "y": m.ach50}
+        for m in rows if m.av_ratio is not None and m.ach50 is not None
+    ]
+
+    return jsonify({
+        "hist_labels": hist_labels,
+        "hist_counts": hist_counts,
+        "structure_labels": structure_labels,
+        "structure_avg": structure_avg,
+        "structure_count": structure_count,
+        "year_ach": year_ach,
+        "wwr_ach": wwr_ach,
+        "av_ach": av_ach,
+    })
+
+
+@app.route("/api/measurements/year-buckets")
+def api_measurements_year_buckets():
+    """준공연도 구간별 ACH50 원자료 - 진단하기 박스플롯용"""
+    result = []
+    for bucket in YEAR_BUCKETS:
+        rows = _rows_in_bucket(bucket)
+        values = [r.ach50 for r in rows]
+        result.append({
+            "code": bucket["code"],
+            "label": bucket["label"],
+            "n": len(values),
+            "values": values,
+        })
+    return jsonify({"buckets": result})
+
+
+@app.route("/api/measurements/diagnose")
+def api_measurements_diagnose():
+    """선택한 준공연도 구간 안에서 입력값의 위치(백분위/등급)를 계산"""
+    code = request.args.get("bucket", "")
+    value = request.args.get("value", type=float)
+    bucket = _bucket_by_code(code)
+    if bucket is None or value is None:
+        return jsonify({"error": "bucket과 value 파라미터가 필요합니다."}), 400
+
+    rows = _rows_in_bucket(bucket)
+    values = sorted(r.ach50 for r in rows)
+    n = len(values)
+    if n == 0:
+        return jsonify({"n": 0})
+
+    better_count = sum(1 for v in values if v > value)  # 나보다 성능이 나쁜(ACH50 높은) 건물 수
+    top_percent = round(better_count / n * 100)
+    avg = round(sum(values) / n, 2)
+
+    if top_percent >= 75:
+        grade, grade_class = "매우 우수", "good"
+    elif top_percent >= 50:
+        grade, grade_class = "우수", "good"
+    elif top_percent >= 25:
+        grade, grade_class = "보통", "warn"
+    else:
+        grade, grade_class = "개선 필요", "warn"
+
+    return jsonify({
+        "n": n,
+        "avg": avg,
+        "value": value,
+        "better_count": better_count,
+        "top_percent": top_percent,
+        "grade": grade,
+        "grade_class": grade_class,
+        "bucket_label": bucket["label"],
+    })
+
+
+# --------------------------------------------------- 리모델링 전후비교 ----
+@app.route("/remodeling")
+def remodeling_list():
+    rows = RemodelingCase.query.order_by(
+        RemodelingCase.building_no, RemodelingCase.stage_order
+    ).all()
+    return render_template("remodeling.html", rows=[r.to_dict() | {"raw": r} for r in rows])
+
+
+@app.route("/remodeling/add", methods=["POST"])
+def remodeling_add():
+    from models import to_float, to_int, to_str
+
+    building_no = to_int(request.form.get("building_no"))
+    if building_no is None:
+        max_no = db.session.query(db.func.max(RemodelingCase.building_no)).scalar() or 0
+        building_no = max_no + 1
+
+    existing_stage = RemodelingCase.query.filter_by(building_no=building_no).count()
+
+    case = RemodelingCase(
+        building_no=building_no,
+        stage_order=existing_stage,
+        address=to_str(request.form.get("address")),
+        floor_area=to_float(request.form.get("floor_area")),
+        volume=to_float(request.form.get("volume")),
+        envelope_area=to_float(request.form.get("envelope_area")),
+        ach_before=to_float(request.form.get("ach_before")),
+        ach_after=to_float(request.form.get("ach_after")),
+        remodel_parts=to_str(request.form.get("remodel_parts")),
+        note=to_str(request.form.get("note")),
+    )
+    db.session.add(case)
+    db.session.commit()
+    flash("리모델링 사례가 추가되었습니다.", "success")
+    return redirect(url_for("remodeling_list"))
+
+
+@app.route("/remodeling/<int:cid>/delete", methods=["POST"])
+def remodeling_delete(cid):
+    c = RemodelingCase.query.get_or_404(cid)
+    db.session.delete(c)
+    db.session.commit()
+    flash("삭제되었습니다.", "success")
+    return redirect(url_for("remodeling_list"))
+
+
+@app.route("/remodeling/upload", methods=["POST"])
+def remodeling_upload():
+    file = request.files.get("file")
+    if not file or file.filename == "":
+        flash("엑셀 파일을 선택해 주세요.", "error")
+        return redirect(url_for("remodeling_list"))
+    try:
+        added, skipped, errors = importer.import_remodeling(file)
+        msg = f"{added}건 추가, {skipped}건 건너뜀"
+        if errors:
+            msg += f" (오류 {len(errors)}건)"
+        flash(msg, "success" if not errors else "warning")
+    except Exception as e:  # noqa: BLE001
+        flash(f"업로드 실패: {e}", "error")
+    return redirect(url_for("remodeling_list"))
+
+
+@app.route("/remodeling/export.xlsx")
+def remodeling_export():
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["건물번호", "주소", "연면적[㎡]", "부피[㎥]", "외피면적[㎡]",
+               "리모델링전 ACH", "리모델링후 ACH", "개선율(%)", "리모델링 부위", "비고"])
+    for c in RemodelingCase.query.order_by(RemodelingCase.building_no, RemodelingCase.stage_order).all():
+        ws.append([c.building_no, c.address, c.floor_area, c.volume, c.envelope_area,
+                   c.ach_before, c.ach_after, c.improvement_rate(), c.remodel_parts, c.note])
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return send_file(buf, as_attachment=True, download_name="리모델링_전후비교.xlsx",
+                      mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@app.route("/api/remodeling/chart-data")
+def api_remodeling_chart_data():
+    rows = RemodelingCase.query.filter(
+        RemodelingCase.ach_before.isnot(None), RemodelingCase.ach_after.isnot(None)
+    ).order_by(RemodelingCase.building_no, RemodelingCase.stage_order).all()
+
+    labels = [f"#{r.building_no}" + (f"-{r.stage_order}" if r.stage_order else "") for r in rows]
+    before = [r.ach_before for r in rows]
+    after = [r.ach_after for r in rows]
+    improvement = [r.improvement_rate() for r in rows]
+
+    avg_before = round(sum(before) / len(before), 2) if before else None
+    avg_after = round(sum(after) / len(after), 2) if after else None
+
+    return jsonify({
+        "labels": labels,
+        "before": before,
+        "after": after,
+        "improvement": improvement,
+        "avg_before": avg_before,
+        "avg_after": avg_after,
+    })
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 5000))
+    debug = os.environ.get("FLASK_DEBUG", "1") == "1"
+    app.run(host="0.0.0.0", port=port, debug=debug)
