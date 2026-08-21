@@ -11,8 +11,9 @@
 <nav class="nav">
   <span class="brand">🏠 실내 환경 진단</span>
   <a href="{{ url_for('indoor_placeholder') }}" class="{{ 'active' if request.endpoint == 'indoor_placeholder' }}">실내생활 온습도</a>
-  <a href="{{ url_for('measurements_list') }}" class="{{ 'active' if request.endpoint and request.endpoint.startswith('measurements') }}">기밀성능 (신축)</a>
-  <a href="{{ url_for('remodeling_list') }}" class="{{ 'active' if request.endpoint and request.endpoint.startswith('remodeling') }}">기밀성능 (리모델링)</a>
+  <a href="{{ url_for('measurements_list') }}" class="{{ 'active' if request.endpoint == 'measurements_list' }}">기밀성능 (신축)</a>
+  <a href="{{ url_for('remodeling_list') }}" class="{{ 'active' if request.endpoint == 'remodeling_list' }}">기밀성능 (리모델링)</a>
+  <a href="{{ url_for('db_admin') }}" class="{{ 'active' if request.endpoint in ['db_admin', 'measurements_db', 'remodeling_db'] }}">DB 관리</a>
 </nav>
 <div class="container">
   {% with messages = get_flashed_messages(with_categories=true) %}

@@ -60,6 +60,7 @@ def import_measurements(file_stream):
     col_ach = _find_col(header_map, "ach50", "기밀성능")
     col_structure = _find_col(header_map, "구조")
     col_window = _find_col(header_map, "창종류", "창")
+    col_use = _find_col(header_map, "용도")
 
     added, skipped, errors = 0, 0, []
 
@@ -91,6 +92,7 @@ def import_measurements(file_stream):
                 ach50=ach50,
                 structure=to_str(get(col_structure)),
                 window_type=to_str(get(col_window)),
+                building_use=to_str(get(col_use)),
             )
             from models import db
             db.session.add(m)

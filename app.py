@@ -48,6 +48,64 @@ def _rows_in_bucket(bucket):
         q = q.filter(Measurement.built_year <= bucket["max"])
     return q.all()
 
+
+def _apply_year_filter(q, year_filter):
+    """year_filter: 준공연도 구간 코드 또는 None/'all' (필터 없음)"""
+    if not year_filter or year_filter == "all":
+        return q
+    bucket = _bucket_by_code(year_filter)
+    if bucket is None:
+        return q
+    if bucket["min"] is not None:
+        q = q.filter(Measurement.built_year >= bucket["min"])
+    if bucket["max"] is not None:
+        q = q.filter(Measurement.built_year <= bucket["max"])
+    return q
+
+
+def _grouped_categories(field_name, year_filter=None, top_n=6, other_label="기타", empty_label="미상"):
+    """구조/용도 등 필드 값으로 그룹핑 - 상위 top_n개 + 나머지는 '기타'로 묶음"""
+    q = Measurement.query.filter(Measurement.ach50.isnot(None))
+    q = _apply_year_filter(q, year_filter)
+    rows = q.all()
+
+    groups = {}
+    for r in rows:
+        val = getattr(r, field_name)
+        key = val.strip() if val else ""
+        if not key:
+            key = empty_label
+        groups.setdefault(key, []).append(r.ach50)
+
+    sorted_keys = sorted(groups.keys(), key=lambda k: -len(groups[k]))
+    top_keys = sorted_keys[:top_n]
+    rest_keys = sorted_keys[top_n:]
+
+    result = [{"key": k, "label": k, "n": len(groups[k]), "values": groups[k]} for k in top_keys]
+    if rest_keys:
+        rest_values = []
+        for k in rest_keys:
+            rest_values.extend(groups[k])
+        if rest_values:
+            result.append({"key": "__other__", "label": other_label, "n": len(rest_values), "values": rest_values})
+    return result
+
+
+def _categories_for_mode(mode, year_filter=None):
+    """진단하기 모드(전체/구조별/용도별)에 따른 카테고리 목록 반환"""
+    if mode == "structure":
+        return _grouped_categories("structure", year_filter=year_filter, empty_label="미상")
+    if mode == "usage":
+        return _grouped_categories("building_use", year_filter=year_filter, empty_label="미분류")
+    # mode == "year" (기본값/전체)
+    result = []
+    for b in YEAR_BUCKETS:
+        rows = _rows_in_bucket(b)
+        values = [r.ach50 for r in rows]
+        result.append({"key": b["code"], "label": b["label"], "n": len(values), "values": values})
+    return result
+
+
 app = Flask(__name__)
 app.config["SQLALCHEMY_DATABASE_URI"] = f"sqlite:///{DB_PATH}"
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
@@ -68,9 +126,26 @@ def indoor_placeholder():
     return render_template("indoor.html")
 
 
+@app.route("/db")
+def db_admin():
+    """DB 관리 허브 - 신축/리모델링 데이터 관리 페이지로 연결 (추후 접근 보안 예정)"""
+    return render_template(
+        "db_admin.html",
+        m_count=Measurement.query.count(),
+        r_count=RemodelingCase.query.count(),
+    )
+
+
 # ------------------------------------------------------- 신축 실측 DB ----
 @app.route("/measurements")
 def measurements_list():
+    """공개 진단하기 페이지 (전체/구조별/용도별 진단)"""
+    return render_template("measurements.html", year_buckets=YEAR_BUCKETS)
+
+
+@app.route("/measurements/db")
+def measurements_db():
+    """신축 DB 관리 - 목록/입력/업로드/내보내기 (추후 접근 보안 예정)"""
     q = Measurement.query
     structure = request.args.get("structure")
     if structure:
@@ -85,11 +160,10 @@ def measurements_list():
         if s[0]
     ]
     return render_template(
-        "measurements.html",
+        "measurements_db.html",
         rows=rows,
         structures=sorted(structures),
         total=Measurement.query.count(),
-        year_buckets=YEAR_BUCKETS,
     )
 
 
@@ -110,11 +184,12 @@ def measurements_add():
         ach50=to_float(request.form.get("ach50")),
         structure=to_str(request.form.get("structure")),
         window_type=to_str(request.form.get("window_type")),
+        building_use=to_str(request.form.get("building_use")),
     )
     db.session.add(m)
     db.session.commit()
     flash("측정 데이터가 추가되었습니다.", "success")
-    return redirect(url_for("measurements_list"))
+    return redirect(url_for("measurements_db"))
 
 
 @app.route("/measurements/<int:mid>/delete", methods=["POST"])
@@ -123,7 +198,7 @@ def measurements_delete(mid):
     db.session.delete(m)
     db.session.commit()
     flash("삭제되었습니다.", "success")
-    return redirect(url_for("measurements_list"))
+    return redirect(url_for("measurements_db"))
 
 
 @app.route("/measurements/upload", methods=["POST"])
@@ -131,7 +206,7 @@ def measurements_upload():
     file = request.files.get("file")
     if not file or file.filename == "":
         flash("엑셀 파일을 선택해 주세요.", "error")
-        return redirect(url_for("measurements_list"))
+        return redirect(url_for("measurements_db"))
     try:
         added, skipped, errors = importer.import_measurements(file)
         msg = f"{added}건 추가, {skipped}건 건너뜀"
@@ -140,7 +215,7 @@ def measurements_upload():
         flash(msg, "success" if not errors else "warning")
     except Exception as e:  # noqa: BLE001
         flash(f"업로드 실패: {e}", "error")
-    return redirect(url_for("measurements_list"))
+    return redirect(url_for("measurements_db"))
 
 
 @app.route("/measurements/export.xlsx")
@@ -150,11 +225,11 @@ def measurements_export():
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.append(["CODE", "실측주소/출처", "준공연도", "측정연도", "연면적", "층고", "부피",
-               "A/V", "WWR", "기밀성능(ACH50)", "구조", "창종류"])
+               "A/V", "WWR", "기밀성능(ACH50)", "구조", "창종류", "용도"])
     for m in Measurement.query.order_by(Measurement.id).all():
         ws.append([m.code, m.source, m.built_year, m.measured_year, m.floor_area,
                    m.floor_height, m.volume, m.av_ratio, m.wwr, m.ach50,
-                   m.structure, m.window_type])
+                   m.structure, m.window_type, m.building_use])
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
@@ -214,37 +289,41 @@ def api_measurements_chart_data():
     })
 
 
-@app.route("/api/measurements/year-buckets")
-def api_measurements_year_buckets():
-    """준공연도 구간별 ACH50 원자료 - 진단하기 박스플롯용"""
-    result = []
-    for bucket in YEAR_BUCKETS:
-        rows = _rows_in_bucket(bucket)
-        values = [r.ach50 for r in rows]
-        result.append({
-            "code": bucket["code"],
-            "label": bucket["label"],
-            "n": len(values),
-            "values": values,
-        })
-    return jsonify({"buckets": result})
+@app.route("/api/measurements/groups")
+def api_measurements_groups():
+    """진단하기 박스플롯 원자료 - mode(year/structure/usage)에 따라 카테고리 분류
+    구조별/용도별 모드에서는 year_filter로 준공연도 구간을 먼저 좁힐 수 있음"""
+    mode = request.args.get("mode", "year")
+    year_filter = request.args.get("year_filter", "all")
+    categories = _categories_for_mode(mode, year_filter)
+    return jsonify({
+        "mode": mode,
+        "year_filter": year_filter,
+        "categories": [
+            {"key": c["key"], "label": c["label"], "n": c["n"], "values": c["values"]}
+            for c in categories
+        ],
+        "year_buckets": [{"code": b["code"], "label": b["label"]} for b in YEAR_BUCKETS],
+    })
 
 
 @app.route("/api/measurements/diagnose")
 def api_measurements_diagnose():
-    """선택한 준공연도 구간 안에서 입력값의 위치(백분위/등급)를 계산"""
-    code = request.args.get("bucket", "")
+    """선택한 카테고리 안에서 입력값의 위치(백분위/등급)를 계산"""
+    mode = request.args.get("mode", "year")
+    category_key = request.args.get("category", "")
+    year_filter = request.args.get("year_filter", "all")
     value = request.args.get("value", type=float)
-    bucket = _bucket_by_code(code)
-    if bucket is None or value is None:
-        return jsonify({"error": "bucket과 value 파라미터가 필요합니다."}), 400
+    if not category_key or value is None:
+        return jsonify({"error": "category와 value 파라미터가 필요합니다."}), 400
 
-    rows = _rows_in_bucket(bucket)
-    values = sorted(r.ach50 for r in rows)
-    n = len(values)
-    if n == 0:
+    categories = _categories_for_mode(mode, year_filter)
+    cat = next((c for c in categories if c["key"] == category_key), None)
+    if cat is None or not cat["values"]:
         return jsonify({"n": 0})
 
+    values = sorted(cat["values"])
+    n = len(values)
     better_count = sum(1 for v in values if v > value)  # 나보다 성능이 나쁜(ACH50 높은) 건물 수
     top_percent = round(better_count / n * 100)
     avg = round(sum(values) / n, 2)
@@ -266,17 +345,24 @@ def api_measurements_diagnose():
         "top_percent": top_percent,
         "grade": grade,
         "grade_class": grade_class,
-        "bucket_label": bucket["label"],
+        "category_label": cat["label"],
     })
 
 
 # --------------------------------------------------- 리모델링 전후비교 ----
 @app.route("/remodeling")
 def remodeling_list():
+    """공개 리모델링 전후비교 분석 페이지 (그래프만)"""
+    return render_template("remodeling.html")
+
+
+@app.route("/remodeling/db")
+def remodeling_db():
+    """리모델링 DB 관리 - 목록/입력/업로드/내보내기 (추후 접근 보안 예정)"""
     rows = RemodelingCase.query.order_by(
         RemodelingCase.building_no, RemodelingCase.stage_order
     ).all()
-    return render_template("remodeling.html", rows=[r.to_dict() | {"raw": r} for r in rows])
+    return render_template("remodeling_db.html", rows=[r.to_dict() | {"raw": r} for r in rows])
 
 
 @app.route("/remodeling/add", methods=["POST"])
@@ -305,7 +391,7 @@ def remodeling_add():
     db.session.add(case)
     db.session.commit()
     flash("리모델링 사례가 추가되었습니다.", "success")
-    return redirect(url_for("remodeling_list"))
+    return redirect(url_for("remodeling_db"))
 
 
 @app.route("/remodeling/<int:cid>/delete", methods=["POST"])
@@ -314,7 +400,7 @@ def remodeling_delete(cid):
     db.session.delete(c)
     db.session.commit()
     flash("삭제되었습니다.", "success")
-    return redirect(url_for("remodeling_list"))
+    return redirect(url_for("remodeling_db"))
 
 
 @app.route("/remodeling/upload", methods=["POST"])
@@ -322,7 +408,7 @@ def remodeling_upload():
     file = request.files.get("file")
     if not file or file.filename == "":
         flash("엑셀 파일을 선택해 주세요.", "error")
-        return redirect(url_for("remodeling_list"))
+        return redirect(url_for("remodeling_db"))
     try:
         added, skipped, errors = importer.import_remodeling(file)
         msg = f"{added}건 추가, {skipped}건 건너뜀"
@@ -331,7 +417,7 @@ def remodeling_upload():
         flash(msg, "success" if not errors else "warning")
     except Exception as e:  # noqa: BLE001
         flash(f"업로드 실패: {e}", "error")
-    return redirect(url_for("remodeling_list"))
+    return redirect(url_for("remodeling_db"))
 
 
 @app.route("/remodeling/export.xlsx")

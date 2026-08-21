@@ -58,6 +58,7 @@ class Measurement(db.Model):
     ach50 = db.Column(db.Float)                                  # 기밀성능(ACH50) [h-1]
     structure = db.Column(db.String(100))                        # 구조
     window_type = db.Column(db.String(100))                      # 창종류
+    building_use = db.Column(db.String(100))                     # 용도 (예: 단독주택, 공동주택, 근린생활시설 등)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -76,6 +77,7 @@ class Measurement(db.Model):
             "ach50": self.ach50,
             "structure": self.structure,
             "window_type": self.window_type,
+            "building_use": self.building_use,
         }
 
 
