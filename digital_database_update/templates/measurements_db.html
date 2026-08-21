@@ -1,0 +1,169 @@
+{% extends "base.html" %}
+{% block title %}기밀성능 (신축) DB 관리{% endblock %}
+{% block content %}
+<h1>기밀성능 (신축) DB 관리</h1>
+<p class="subtitle">전체 {{ total }}건 누적 · 직접 입력하거나 엑셀 파일을 업로드해 데이터를 계속 쌓을 수 있습니다. <a href="{{ url_for('measurements_list') }}">진단하기 페이지로 이동 →</a></p>
+
+<div class="chart-grid">
+  <div class="card">
+    <h2>구조별 평균 ACH50 (건수 상위 10개)</h2>
+    <div class="chart-wrap"><canvas id="structureChart"></canvas></div>
+  </div>
+  <div class="card">
+    <h2>준공연도별 ACH50</h2>
+    <div class="chart-wrap"><canvas id="yearChart"></canvas></div>
+  </div>
+  <div class="card">
+    <h2>WWR(창면적비) vs ACH50</h2>
+    <div class="chart-wrap"><canvas id="wwrChart"></canvas></div>
+  </div>
+  <div class="card">
+    <h2>A/V(체적대비 표면적) vs ACH50</h2>
+    <div class="chart-wrap"><canvas id="avChart"></canvas></div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="section-actions">
+    <h2 style="margin:0;">데이터 목록 (최근 500건)</h2>
+    <div style="display:flex; gap:8px;">
+      <a class="btn secondary" href="{{ url_for('measurements_export') }}">엑셀로 내보내기</a>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <form method="get">
+      <select name="structure" onchange="this.form.submit()">
+        <option value="">구조 전체</option>
+        {% for s in structures %}
+        <option value="{{ s }}" {{ 'selected' if request.args.get('structure') == s }}>{{ s }}</option>
+        {% endfor %}
+      </select>
+      <input type="number" name="year_from" placeholder="측정연도 ≥" value="{{ request.args.get('year_from', '') }}" style="width:120px;" onchange="this.form.submit()">
+    </form>
+
+    <form method="post" action="{{ url_for('measurements_upload') }}" enctype="multipart/form-data">
+      <input type="file" name="file" accept=".xlsx,.xls" required>
+      <button type="submit">엑셀 업로드</button>
+    </form>
+  </div>
+
+  <details style="margin-bottom:16px;">
+    <summary style="cursor:pointer; color: var(--series-1); font-size:13px;">+ 직접 입력으로 새 데이터 추가</summary>
+    <form method="post" action="{{ url_for('measurements_add') }}" class="add-form" style="margin-top:14px;">
+      <div class="field"><label>CODE</label><input type="text" name="code"></div>
+      <div class="field wide"><label>실측주소 / 출처</label><input type="text" name="source"></div>
+      <div class="field"><label>준공연도</label><input type="number" name="built_year"></div>
+      <div class="field"><label>측정연도</label><input type="number" name="measured_year"></div>
+      <div class="field"><label>연면적 [㎡]</label><input type="number" step="0.01" name="floor_area"></div>
+      <div class="field"><label>층고 [m]</label><input type="number" step="0.01" name="floor_height"></div>
+      <div class="field"><label>부피 [㎥]</label><input type="number" step="0.01" name="volume"></div>
+      <div class="field"><label>A/V</label><input type="number" step="0.0001" name="av_ratio"></div>
+      <div class="field"><label>WWR [%]</label><input type="number" step="0.01" name="wwr"></div>
+      <div class="field"><label>기밀성능 ACH50 [h⁻¹] *</label><input type="number" step="0.01" name="ach50"></div>
+      <div class="field"><label>구조</label><input type="text" name="structure"></div>
+      <div class="field"><label>창종류</label><input type="text" name="window_type"></div>
+      <div class="field"><label>용도</label><input type="text" name="building_use" placeholder="예: 단독주택, 공동주택"></div>
+      <div class="add-form-actions" style="grid-column: 1/-1;">
+        <button type="submit">추가</button>
+      </div>
+    </form>
+  </details>
+
+  <div class="table-scroll">
+  <table>
+    <thead>
+      <tr>
+        <th>CODE</th><th>실측주소/출처</th><th>준공</th><th>측정연도</th><th>연면적</th>
+        <th>층고</th><th>부피</th><th>A/V</th><th>WWR</th><th>ACH50</th><th>구조</th><th>창종류</th><th>용도</th><th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for m in rows %}
+      <tr>
+        <td>{{ m.code or '' }}</td>
+        <td class="tag-list" style="white-space:normal; max-width:280px;">{{ m.source or '' }}</td>
+        <td>{{ m.built_year or '' }}</td>
+        <td>{{ m.measured_year or '' }}</td>
+        <td>{{ m.floor_area or '' }}</td>
+        <td>{{ m.floor_height or '' }}</td>
+        <td>{{ m.volume or '' }}</td>
+        <td>{{ '%.2f'|format(m.av_ratio) if m.av_ratio is not none else '' }}</td>
+        <td>{{ m.wwr or '' }}</td>
+        <td><strong>{{ m.ach50 or '' }}</strong></td>
+        <td>{{ m.structure or '' }}</td>
+        <td>{{ m.window_type or '' }}</td>
+        <td>{{ m.building_use or '' }}</td>
+        <td>
+          <form method="post" action="{{ url_for('measurements_delete', mid=m.id) }}" onsubmit="return confirm('삭제하시겠습니까?');">
+            <button type="submit" class="secondary" style="padding:4px 8px; font-size:11px;">삭제</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+
+<script>
+const seriesBlue = getComputedStyle(document.documentElement).getPropertyValue('--series-1').trim();
+const seriesOrange = getComputedStyle(document.documentElement).getPropertyValue('--series-2').trim();
+const seriesAqua = getComputedStyle(document.documentElement).getPropertyValue('--series-3').trim();
+const gridline = getComputedStyle(document.documentElement).getPropertyValue('--gridline').trim();
+const textMuted = getComputedStyle(document.documentElement).getPropertyValue('--text-muted').trim();
+Chart.defaults.font.family = "system-ui, -apple-system, 'Segoe UI', sans-serif";
+Chart.defaults.color = textMuted;
+Chart.defaults.borderColor = gridline;
+
+fetch("{{ url_for('api_measurements_chart_data') }}").then(r => r.json()).then(d => {
+  new Chart(document.getElementById('structureChart'), {
+    type: 'bar',
+    data: { labels: d.structure_labels, datasets: [{ label: '평균 ACH50', data: d.structure_avg, backgroundColor: seriesBlue, borderRadius: 4 }] },
+    options: {
+      plugins: {
+        legend: { display: false },
+        tooltip: { callbacks: { afterLabel: (ctx) => `표본 수: ${d.structure_count[ctx.dataIndex]}` } }
+      },
+      scales: { y: { beginAtZero: true, title: { display: true, text: 'ACH50 [h⁻¹]' } } }
+    }
+  });
+
+  new Chart(document.getElementById('yearChart'), {
+    type: 'scatter',
+    data: { datasets: [{ label: '건물', data: d.year_ach, backgroundColor: seriesBlue, pointRadius: 4 }] },
+    options: {
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { title: { display: true, text: '준공연도' } },
+        y: { title: { display: true, text: 'ACH50 [h⁻¹]' }, beginAtZero: true }
+      }
+    }
+  });
+
+  new Chart(document.getElementById('wwrChart'), {
+    type: 'scatter',
+    data: { datasets: [{ label: '건물', data: d.wwr_ach, backgroundColor: seriesAqua, pointRadius: 4 }] },
+    options: {
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { title: { display: true, text: 'WWR [%]' } },
+        y: { title: { display: true, text: 'ACH50 [h⁻¹]' }, beginAtZero: true }
+      }
+    }
+  });
+
+  new Chart(document.getElementById('avChart'), {
+    type: 'scatter',
+    data: { datasets: [{ label: '건물', data: d.av_ach, backgroundColor: seriesOrange, pointRadius: 4 }] },
+    options: {
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { title: { display: true, text: 'A/V' } },
+        y: { title: { display: true, text: 'ACH50 [h⁻¹]' }, beginAtZero: true }
+      }
+    }
+  });
+});
+</script>
+{% endblock %}

@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}기밀성능 (리모델링){% endblock %}
+{% block content %}
+<h1>리모델링 전후 기밀성능 비교</h1>
+<p class="subtitle">동일 건물의 리모델링 전/후 기밀성능(ACH)을 비교하고 개선효과를 확인합니다. <a href="{{ url_for('remodeling_db') }}">DB 관리로 이동 →</a></p>
+
+<div class="chart-grid">
+  <div class="card">
+    <h2>건물별 리모델링 전 · 후 ACH</h2>
+    <div class="chart-wrap"><canvas id="beforeAfterChart"></canvas></div>
+  </div>
+  <div class="card">
+    <h2>건물별 개선율(%)</h2>
+    <div class="chart-wrap"><canvas id="improvementChart"></canvas></div>
+  </div>
+</div>
+
+<script>
+const seriesBlue = getComputedStyle(document.documentElement).getPropertyValue('--series-1').trim();
+const seriesOrange = getComputedStyle(document.documentElement).getPropertyValue('--series-2').trim();
+const good = getComputedStyle(document.documentElement).getPropertyValue('--good').trim();
+const critical = getComputedStyle(document.documentElement).getPropertyValue('--critical').trim();
+const gridline = getComputedStyle(document.documentElement).getPropertyValue('--gridline').trim();
+const textMuted = getComputedStyle(document.documentElement).getPropertyValue('--text-muted').trim();
+Chart.defaults.font.family = "system-ui, -apple-system, 'Segoe UI', sans-serif";
+Chart.defaults.color = textMuted;
+Chart.defaults.borderColor = gridline;
+
+fetch("{{ url_for('api_remodeling_chart_data') }}").then(r => r.json()).then(d => {
+  new Chart(document.getElementById('beforeAfterChart'), {
+    type: 'bar',
+    data: {
+      labels: d.labels,
+      datasets: [
+        { label: '리모델링 전', data: d.before, backgroundColor: seriesOrange, borderRadius: 3 },
+        { label: '리모델링 후', data: d.after, backgroundColor: seriesBlue, borderRadius: 3 }
+      ]
+    },
+    options: {
+      plugins: { legend: { position: 'bottom' } },
+      scales: {
+        x: { ticks: { autoSkip: true, maxRotation: 60, minRotation: 0 } },
+        y: { beginAtZero: true, title: { display: true, text: 'ACH [h⁻¹]' } }
+      }
+    }
+  });
+
+  new Chart(document.getElementById('improvementChart'), {
+    type: 'bar',
+    data: {
+      labels: d.labels,
+      datasets: [{
+        label: '개선율(%)',
+        data: d.improvement,
+        backgroundColor: d.improvement.map(v => v >= 0 ? good : critical),
+        borderRadius: 3
+      }]
+    },
+    options: {
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { ticks: { autoSkip: true, maxRotation: 60, minRotation: 0 } },
+        y: {}
+      }
+    }
+  });
+});
+</script>
+{% endblock %}
