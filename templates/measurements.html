@@ -131,9 +131,41 @@
     }
   };
 
+  // 백분위수 계산 (선형보간)
+  function quantile(sortedArr, q) {
+    if (!sortedArr.length) return 0;
+    const idx = (sortedArr.length - 1) * q;
+    const lo = Math.floor(idx), hi = Math.min(lo + 1, sortedArr.length - 1);
+    const frac = idx - lo;
+    return sortedArr[lo] * (1 - frac) + sortedArr[hi] * frac;
+  }
+
+  // 현재 표시 중인 카테고리들의 정상범위(Tukey whisker, 이상치 제외) 기준으로
+  // y축 최대값을 매번 다시 계산 - 극단적 이상치 하나가 전체 그래프를 눌러버리는 것을 방지
+  function computeAxisMax(cats) {
+    let fenceMax = 0;
+    cats.forEach(c => {
+      if (!c.values || !c.values.length) return;
+      const sorted = [...c.values].sort((a, b) => a - b);
+      const q1 = quantile(sorted, 0.25);
+      const q3 = quantile(sorted, 0.75);
+      const iqr = q3 - q1;
+      const fence = q3 + 1.5 * iqr;
+      const whiskerTop = Math.min(fence, sorted[sorted.length - 1]);
+      if (whiskerTop > fenceMax) fenceMax = whiskerTop;
+    });
+    // 진단 결과 마커가 정상범위를 벗어나는 값이어도 잘리지 않도록 포함
+    if (markerPoint && markerPoint.y > fenceMax) fenceMax = markerPoint.y;
+    if (fenceMax <= 0) return 10;
+    const padded = fenceMax * 1.2;
+    const step = padded > 50 ? 10 : padded > 20 ? 5 : padded > 10 ? 2 : 1;
+    return Math.ceil(padded / step) * step;
+  }
+
   function renderBoxplot() {
     const ctx = document.getElementById('boxplotChart');
     if (boxplotChart) boxplotChart.destroy();
+    const axisMax = computeAxisMax(categories);
     boxplotChart = new Chart(ctx, {
       type: 'boxplot',
       data: {
@@ -148,12 +180,12 @@
           medianColor: '#ffffff',
           outlierRadius: 0,
           itemRadius: 0,
-          coef: 100
+          coef: 1.5
         }]
       },
       options: {
         plugins: { legend: { display: false }, tooltip: { enabled: true } },
-        scales: { y: { beginAtZero: true, title: { display: true, text: 'ACH50 [h⁻¹]' } } }
+        scales: { y: { beginAtZero: true, max: axisMax, title: { display: true, text: 'ACH50 [h⁻¹]' } } }
       },
       plugins: [highlightPlugin, markerPlugin]
     });
