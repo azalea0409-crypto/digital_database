@@ -11,17 +11,45 @@
 """
 import io
 import os
+import uuid
 from datetime import datetime
 
-from flask import Flask, render_template, request, redirect, url_for, jsonify, send_file, flash
+from flask import Flask, render_template, request, redirect, url_for, jsonify, send_file, send_from_directory, flash
+from werkzeug.utils import secure_filename
 
 from models import db, Measurement, RemodelingCase
 from migrate import run_auto_migrate
 import importer
+from pdf_parser import parse_result_pdf
 
 DATA_DIR = os.environ.get("DATA_DIR", os.path.join(os.path.dirname(__file__), "data"))
 os.makedirs(DATA_DIR, exist_ok=True)
 DB_PATH = os.path.join(DATA_DIR, "app.db")
+
+# 기밀테스트 결과지(PDF/이미지) 업로드 저장 위치 - DATA_DIR 아래(=Render 영구 디스크)에 저장되어
+# 코드 배포와 완전히 분리됨. DB에는 이 폴더 기준 상대경로만 저장.
+UPLOAD_ROOT = os.path.join(DATA_DIR, "uploads")
+UPLOAD_SUBDIRS = {"measurements": "measurements", "remodeling": "remodeling"}
+for _sub in UPLOAD_SUBDIRS.values():
+    os.makedirs(os.path.join(UPLOAD_ROOT, _sub), exist_ok=True)
+
+ALLOWED_RESULT_EXTENSIONS = {"pdf", "jpg", "jpeg", "png"}
+
+
+def _allowed_result_file(filename):
+    return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_RESULT_EXTENSIONS
+
+
+def _save_result_file(file_storage, subdir):
+    """업로드된 결과지 파일을 저장하고, DB에 저장할 상대경로를 반환. 파일이 없으면 None."""
+    if not file_storage or not file_storage.filename:
+        return None
+    if not _allowed_result_file(file_storage.filename):
+        raise ValueError("결과지는 PDF 또는 이미지(JPG/PNG) 파일만 첨부할 수 있습니다.")
+    safe_name = secure_filename(file_storage.filename)
+    stored_name = f"{uuid.uuid4().hex}_{safe_name}"
+    file_storage.save(os.path.join(UPLOAD_ROOT, subdir, stored_name))
+    return f"{subdir}/{stored_name}"
 
 # 준공연도 구간 (참고 사이트 기준) - 진단하기 기능에서 사용
 YEAR_BUCKETS = [
@@ -109,16 +137,37 @@ def _categories_for_mode(mode, year_filter=None):
 app = Flask(__name__)
 app.config["SQLALCHEMY_DATABASE_URI"] = f"sqlite:///{DB_PATH}"
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024  # 결과지 첨부 등 업로드 용량 상한 20MB
 app.secret_key = os.environ.get("SECRET_KEY", "dev-secret-change-in-production")
 
 db.init_app(app)
 run_auto_migrate(app, db)
 
 
+@app.errorhandler(413)
+def _too_large(_e):
+    flash("파일 용량이 너무 큽니다 (최대 20MB).", "error")
+    return redirect(request.referrer or url_for("db_admin"))
+
+
 # ---------------------------------------------------------------- 공통 ----
 @app.route("/")
 def index():
     return redirect(url_for("measurements_list"))
+
+
+@app.route("/api/parse-result-file", methods=["POST"])
+def api_parse_result_file():
+    """결과지 PDF를 업로드 폼에서 선택하는 즉시 호출 - 인식 가능한 항목만 뽑아 반환.
+    DB에 저장하지는 않고, 프론트에서 빈 칸만 채우는 용도. PDF가 아니거나 인식 실패해도 에러 없이 빈 값 반환."""
+    file = request.files.get("file")
+    if not file or not file.filename.lower().endswith(".pdf"):
+        return jsonify({"fields": {}})
+    try:
+        fields = parse_result_pdf(file.stream)
+    except Exception:  # noqa: BLE001
+        fields = {}
+    return jsonify({"fields": fields})
 
 
 @app.route("/indoor")
@@ -171,6 +220,12 @@ def measurements_db():
 def measurements_add():
     from models import to_float, to_int, to_str
 
+    try:
+        result_file = _save_result_file(request.files.get("result_file"), UPLOAD_SUBDIRS["measurements"])
+    except ValueError as e:
+        flash(str(e), "error")
+        return redirect(url_for("measurements_db"))
+
     m = Measurement(
         code=to_str(request.form.get("code")),
         source=to_str(request.form.get("source")),
@@ -185,6 +240,11 @@ def measurements_add():
         structure=to_str(request.form.get("structure")),
         window_type=to_str(request.form.get("window_type")),
         building_use=to_str(request.form.get("building_use")),
+        test_date=to_str(request.form.get("test_date")),
+        test_method=to_str(request.form.get("test_method")),
+        test_standard=to_str(request.form.get("test_standard")),
+        technician=to_str(request.form.get("technician")),
+        result_file=result_file,
     )
     db.session.add(m)
     db.session.commit()
@@ -192,9 +252,24 @@ def measurements_add():
     return redirect(url_for("measurements_db"))
 
 
+@app.route("/measurements/<int:mid>/result-file")
+def measurements_result_file(mid):
+    """DB 관리에서만 링크되는 결과지 파일 열람 (접근 보안은 추후 적용 예정)"""
+    m = Measurement.query.get_or_404(mid)
+    if not m.result_file:
+        flash("첨부된 결과지가 없습니다.", "error")
+        return redirect(url_for("measurements_db"))
+    return send_from_directory(UPLOAD_ROOT, m.result_file)
+
+
 @app.route("/measurements/<int:mid>/delete", methods=["POST"])
 def measurements_delete(mid):
     m = Measurement.query.get_or_404(mid)
+    if m.result_file:
+        try:
+            os.remove(os.path.join(UPLOAD_ROOT, m.result_file))
+        except OSError:
+            pass
     db.session.delete(m)
     db.session.commit()
     flash("삭제되었습니다.", "success")
@@ -225,11 +300,13 @@ def measurements_export():
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.append(["CODE", "실측주소/출처", "준공연도", "측정연도", "연면적", "층고", "부피",
-               "A/V", "WWR", "기밀성능(ACH50)", "구조", "창종류", "용도"])
+               "A/V", "WWR", "기밀성능(ACH50)", "구조", "창종류", "용도",
+               "시험일자", "시험방법", "시험기준", "측정자"])
     for m in Measurement.query.order_by(Measurement.id).all():
         ws.append([m.code, m.source, m.built_year, m.measured_year, m.floor_area,
                    m.floor_height, m.volume, m.av_ratio, m.wwr, m.ach50,
-                   m.structure, m.window_type, m.building_use])
+                   m.structure, m.window_type, m.building_use,
+                   m.test_date, m.test_method, m.test_standard, m.technician])
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
@@ -369,6 +446,12 @@ def remodeling_db():
 def remodeling_add():
     from models import to_float, to_int, to_str
 
+    try:
+        result_file = _save_result_file(request.files.get("result_file"), UPLOAD_SUBDIRS["remodeling"])
+    except ValueError as e:
+        flash(str(e), "error")
+        return redirect(url_for("remodeling_db"))
+
     building_no = to_int(request.form.get("building_no"))
     if building_no is None:
         max_no = db.session.query(db.func.max(RemodelingCase.building_no)).scalar() or 0
@@ -386,7 +469,13 @@ def remodeling_add():
         ach_before=to_float(request.form.get("ach_before")),
         ach_after=to_float(request.form.get("ach_after")),
         remodel_parts=to_str(request.form.get("remodel_parts")),
+        remodel_date=to_str(request.form.get("remodel_date")),
         note=to_str(request.form.get("note")),
+        test_date=to_str(request.form.get("test_date")),
+        test_method=to_str(request.form.get("test_method")),
+        test_standard=to_str(request.form.get("test_standard")),
+        technician=to_str(request.form.get("technician")),
+        result_file=result_file,
     )
     db.session.add(case)
     db.session.commit()
@@ -394,9 +483,24 @@ def remodeling_add():
     return redirect(url_for("remodeling_db"))
 
 
+@app.route("/remodeling/<int:cid>/result-file")
+def remodeling_result_file(cid):
+    """DB 관리에서만 링크되는 결과지 파일 열람 (접근 보안은 추후 적용 예정)"""
+    c = RemodelingCase.query.get_or_404(cid)
+    if not c.result_file:
+        flash("첨부된 결과지가 없습니다.", "error")
+        return redirect(url_for("remodeling_db"))
+    return send_from_directory(UPLOAD_ROOT, c.result_file)
+
+
 @app.route("/remodeling/<int:cid>/delete", methods=["POST"])
 def remodeling_delete(cid):
     c = RemodelingCase.query.get_or_404(cid)
+    if c.result_file:
+        try:
+            os.remove(os.path.join(UPLOAD_ROOT, c.result_file))
+        except OSError:
+            pass
     db.session.delete(c)
     db.session.commit()
     flash("삭제되었습니다.", "success")
@@ -427,10 +531,12 @@ def remodeling_export():
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.append(["건물번호", "주소", "연면적[㎡]", "부피[㎥]", "외피면적[㎡]",
-               "리모델링전 ACH", "리모델링후 ACH", "개선율(%)", "리모델링 부위", "비고"])
+               "리모델링전 ACH", "리모델링후 ACH", "개선율(%)", "리모델링 부위", "리모델링 시기",
+               "시험일자", "시험방법", "시험기준", "측정자", "비고"])
     for c in RemodelingCase.query.order_by(RemodelingCase.building_no, RemodelingCase.stage_order).all():
         ws.append([c.building_no, c.address, c.floor_area, c.volume, c.envelope_area,
-                   c.ach_before, c.ach_after, c.improvement_rate(), c.remodel_parts, c.note])
+                   c.ach_before, c.ach_after, c.improvement_rate(), c.remodel_parts, c.remodel_date,
+                   c.test_date, c.test_method, c.test_standard, c.technician, c.note])
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)

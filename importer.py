@@ -61,6 +61,10 @@ def import_measurements(file_stream):
     col_structure = _find_col(header_map, "구조")
     col_window = _find_col(header_map, "창종류", "창")
     col_use = _find_col(header_map, "용도")
+    col_test_date = _find_col(header_map, "시험일자", "측정일자")
+    col_test_method = _find_col(header_map, "시험방법")
+    col_test_standard = _find_col(header_map, "시험기준")
+    col_technician = _find_col(header_map, "측정자", "시험기관")
 
     added, skipped, errors = 0, 0, []
 
@@ -93,6 +97,10 @@ def import_measurements(file_stream):
                 structure=to_str(get(col_structure)),
                 window_type=to_str(get(col_window)),
                 building_use=to_str(get(col_use)),
+                test_date=to_str(get(col_test_date)),
+                test_method=to_str(get(col_test_method)),
+                test_standard=to_str(get(col_test_standard)),
+                technician=to_str(get(col_technician)),
             )
             from models import db
             db.session.add(m)
@@ -120,6 +128,11 @@ def import_remodeling(file_stream):
     col_after = _find_col(header_map, "후기밀성능", "리모델링후", "후ach", "after")
     col_parts = _find_col(header_map, "리모델링부위", "부위")
     col_note = _find_col(header_map, "비고")
+    col_remodel_date = _find_col(header_map, "리모델링시기", "시공시기")
+    col_test_date = _find_col(header_map, "시험일자", "측정일자")
+    col_test_method = _find_col(header_map, "시험방법")
+    col_test_standard = _find_col(header_map, "시험기준")
+    col_technician = _find_col(header_map, "측정자", "시험기관")
 
     added, skipped, errors = 0, 0, []
 
@@ -151,6 +164,11 @@ def import_remodeling(file_stream):
         after = to_float(get(col_after))
         parts = to_str(get(col_parts))
         note = to_str(get(col_note))
+        remodel_date = to_str(get(col_remodel_date))
+        test_date = to_str(get(col_test_date))
+        test_method = to_str(get(col_test_method))
+        test_standard = to_str(get(col_test_standard))
+        technician = to_str(get(col_technician))
 
         if building_no is not None:
             # 새 건물 시작
@@ -186,7 +204,12 @@ def import_remodeling(file_stream):
                 ach_before=before,
                 ach_after=after,
                 remodel_parts=parts,
+                remodel_date=remodel_date,
                 note=note,
+                test_date=test_date,
+                test_method=test_method,
+                test_standard=test_standard,
+                technician=technician,
             )
             from models import db
             db.session.add(case)

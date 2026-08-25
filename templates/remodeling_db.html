@@ -17,17 +17,27 @@
     </form>
   </div>
 
-  <details style="margin-bottom:16px;">
+  <details style="margin-bottom:16px;" open>
     <summary style="cursor:pointer; color: var(--series-1); font-size:13px;">+ 직접 입력으로 새 사례 추가</summary>
-    <form method="post" action="{{ url_for('remodeling_add') }}" class="add-form" style="margin-top:14px;">
+    <form method="post" action="{{ url_for('remodeling_add') }}" class="add-form" enctype="multipart/form-data" id="remodelingAddForm" style="margin-top:14px;">
+      <div class="field wide">
+        <label>기밀테스트 결과지 (PDF, 선택)</label>
+        <input type="file" name="result_file" id="resultFileInput" accept=".pdf,.jpg,.jpeg,.png">
+        <span class="muted" id="resultFileHint" style="font-size:11px;">PDF를 올리면 인식 가능한 항목을 자동으로 채웁니다(리모델링후 ACH 기준). 나머지 빈 칸은 직접 입력해 주세요.</span>
+      </div>
       <div class="field"><label>건물번호 (비워두면 자동)</label><input type="number" name="building_no"></div>
-      <div class="field wide"><label>주소</label><input type="text" name="address"></div>
-      <div class="field"><label>연면적 [㎡]</label><input type="number" step="0.01" name="floor_area"></div>
-      <div class="field"><label>부피 [㎥]</label><input type="number" step="0.01" name="volume"></div>
-      <div class="field"><label>외피면적 [㎡]</label><input type="number" step="0.01" name="envelope_area"></div>
+      <div class="field wide"><label>주소</label><input type="text" name="address" id="f_address"></div>
+      <div class="field"><label>연면적 [㎡]</label><input type="number" step="0.01" name="floor_area" id="f_floor_area"></div>
+      <div class="field"><label>부피 [㎥]</label><input type="number" step="0.01" name="volume" id="f_volume"></div>
+      <div class="field"><label>외피면적 [㎡]</label><input type="number" step="0.01" name="envelope_area" id="f_envelope_area"></div>
       <div class="field"><label>리모델링전 ACH</label><input type="number" step="0.01" name="ach_before"></div>
-      <div class="field"><label>리모델링후 ACH</label><input type="number" step="0.01" name="ach_after"></div>
-      <div class="field wide"><label>리모델링 부위</label><input type="text" name="remodel_parts"></div>
+      <div class="field"><label>리모델링후 ACH</label><input type="number" step="0.01" name="ach_after" id="f_ach_after"></div>
+      <div class="field wide"><label>리모델링 부위 (공사내역)</label><input type="text" name="remodel_parts"></div>
+      <div class="field"><label>리모델링 시기</label><input type="text" name="remodel_date" placeholder="예: 2025-11"></div>
+      <div class="field"><label>시험일자</label><input type="text" name="test_date" id="f_test_date" placeholder="예: 2026-03-17"></div>
+      <div class="field"><label>시험방법</label><input type="text" name="test_method" id="f_test_method" placeholder="예: Method 1"></div>
+      <div class="field"><label>시험기준</label><input type="text" name="test_standard" id="f_test_standard" placeholder="예: ISO 9972"></div>
+      <div class="field wide"><label>측정자/시험기관</label><input type="text" name="technician" id="f_technician"></div>
       <div class="field wide"><label>비고</label><textarea name="note" rows="2"></textarea></div>
       <div class="add-form-actions" style="grid-column: 1/-1;">
         <button type="submit">추가</button>
@@ -40,7 +50,8 @@
     <thead>
       <tr>
         <th>건물번호</th><th>주소</th><th>연면적</th><th>부피</th><th>외피면적</th>
-        <th>전 ACH</th><th>후 ACH</th><th>개선율</th><th>리모델링 부위</th><th>비고</th><th></th>
+        <th>전 ACH</th><th>후 ACH</th><th>개선율</th><th>리모델링 부위</th><th>리모델링 시기</th>
+        <th>시험일자</th><th>시험방법</th><th>시험기준</th><th>측정자</th><th>비고</th><th>결과지</th><th></th>
       </tr>
     </thead>
     <tbody>
@@ -59,7 +70,17 @@
           {% endif %}
         </td>
         <td class="tag-list" style="white-space:normal; max-width:220px;">{{ m.remodel_parts or '' }}</td>
+        <td>{{ m.remodel_date or '' }}</td>
+        <td>{{ m.test_date or '' }}</td>
+        <td class="tag-list" style="white-space:normal; max-width:160px;">{{ m.test_method or '' }}</td>
+        <td>{{ m.test_standard or '' }}</td>
+        <td class="tag-list" style="white-space:normal; max-width:160px;">{{ m.technician or '' }}</td>
         <td class="tag-list" style="white-space:normal; max-width:180px;">{{ m.note or '' }}</td>
+        <td>
+          {% if m.result_file %}
+          <a href="{{ url_for('remodeling_result_file', cid=m.id) }}" target="_blank" class="badge good">보기</a>
+          {% endif %}
+        </td>
         <td>
           <form method="post" action="{{ url_for('remodeling_delete', cid=m.id) }}" onsubmit="return confirm('삭제하시겠습니까?');">
             <button type="submit" class="secondary" style="padding:4px 8px; font-size:11px;">삭제</button>
@@ -71,4 +92,49 @@
   </table>
   </div>
 </div>
+
+<script>
+// 결과지 PDF 선택 시 자동으로 인식 가능한 항목만 채우기 (빈 칸만 - 이미 입력된 값은 덮어쓰지 않음)
+// ACH50(n50)은 리모델링후 값(ach_after)으로 채움 - "전" 시험 결과지라면 값을 직접 옮겨 주세요.
+(function () {
+  const fileInput = document.getElementById('resultFileInput');
+  const hint = document.getElementById('resultFileHint');
+  if (!fileInput) return;
+
+  const FIELD_MAP = {
+    test_date: 'f_test_date',
+    technician: 'f_technician',
+    source: 'f_address',
+    test_standard: 'f_test_standard',
+    test_method: 'f_test_method',
+    volume: 'f_volume',
+    floor_area: 'f_floor_area',
+    envelope_area: 'f_envelope_area',
+    ach50: 'f_ach_after',
+  };
+
+  fileInput.addEventListener('change', () => {
+    const file = fileInput.files[0];
+    if (!file || !file.name.toLowerCase().endsWith('.pdf')) return;
+    hint.textContent = '결과지를 읽는 중...';
+    const fd = new FormData();
+    fd.append('file', file);
+    fetch("{{ url_for('api_parse_result_file') }}", { method: 'POST', body: fd })
+      .then(r => r.json())
+      .then(d => {
+        const fields = d.fields || {};
+        let filled = 0;
+        Object.entries(FIELD_MAP).forEach(([key, elId]) => {
+          if (fields[key] === undefined || fields[key] === null) return;
+          const el = document.getElementById(elId);
+          if (el && !el.value) { el.value = fields[key]; filled++; }
+        });
+        hint.textContent = filled > 0
+          ? `결과지에서 ${filled}개 항목을 자동으로 채웠습니다(ACH50은 리모델링후 항목에 반영했습니다). 나머지는 직접 입력해 주세요.`
+          : '이 결과지에서는 자동으로 인식 가능한 항목을 찾지 못했습니다. 직접 입력해 주세요.';
+      })
+      .catch(() => { hint.textContent = '결과지 자동 인식에 실패했습니다. 직접 입력해 주세요.'; });
+  });
+})();
+</script>
 {% endblock %}

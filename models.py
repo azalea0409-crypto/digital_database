@@ -59,6 +59,11 @@ class Measurement(db.Model):
     structure = db.Column(db.String(100))                        # 구조
     window_type = db.Column(db.String(100))                      # 창종류
     building_use = db.Column(db.String(100))                     # 용도 (예: 단독주택, 공동주택, 근린생활시설 등)
+    test_date = db.Column(db.String(20))                         # 시험일자 (결과지 표기 그대로 - 형식이 기관마다 달라 문자열로 저장)
+    test_method = db.Column(db.String(200))                      # 시험방법 (예: Method 1, A 등)
+    test_standard = db.Column(db.String(100))                    # 시험기준 (예: ISO 9972, EN 13829)
+    technician = db.Column(db.String(200))                       # 측정자/시험기관
+    result_file = db.Column(db.String(500))                      # 첨부된 기밀테스트 결과지(PDF/이미지) 경로 - DATA_DIR 기준 상대경로
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -78,6 +83,11 @@ class Measurement(db.Model):
             "structure": self.structure,
             "window_type": self.window_type,
             "building_use": self.building_use,
+            "test_date": self.test_date,
+            "test_method": self.test_method,
+            "test_standard": self.test_standard,
+            "technician": self.technician,
+            "result_file": self.result_file,
         }
 
 
@@ -94,8 +104,14 @@ class RemodelingCase(db.Model):
     envelope_area = db.Column(db.Float)                           # 외피면적 [㎡]
     ach_before = db.Column(db.Float)                              # 리모델링전 기밀성능(ACH) [h-1]
     ach_after = db.Column(db.Float)                               # 리모델링후 기밀성능(ACH) [h-1]
-    remodel_parts = db.Column(db.Text)                            # 리모델링 부위
+    remodel_parts = db.Column(db.Text)                            # 리모델링 부위 (공사내역)
+    remodel_date = db.Column(db.String(20))                       # 리모델링 시기
     note = db.Column(db.Text)                                     # 비고
+    test_date = db.Column(db.String(20))                          # 시험일자 (결과지 표기 그대로)
+    test_method = db.Column(db.String(200))                       # 시험방법 (예: Method 1, A 등)
+    test_standard = db.Column(db.String(100))                     # 시험기준 (예: ISO 9972, EN 13829)
+    technician = db.Column(db.String(200))                        # 측정자/시험기관
+    result_file = db.Column(db.String(500))                       # 첨부된 기밀테스트 결과지(PDF/이미지) 경로 - DATA_DIR 기준 상대경로
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -118,5 +134,11 @@ class RemodelingCase(db.Model):
             "ach_after": self.ach_after,
             "improvement_rate": self.improvement_rate(),
             "remodel_parts": self.remodel_parts,
+            "remodel_date": self.remodel_date,
+            "test_date": self.test_date,
+            "test_method": self.test_method,
+            "test_standard": self.test_standard,
+            "technician": self.technician,
             "note": self.note,
+            "result_file": self.result_file,
         }

@@ -48,22 +48,31 @@
     </form>
   </div>
 
-  <details style="margin-bottom:16px;">
+  <details style="margin-bottom:16px;" open>
     <summary style="cursor:pointer; color: var(--series-1); font-size:13px;">+ 직접 입력으로 새 데이터 추가</summary>
-    <form method="post" action="{{ url_for('measurements_add') }}" class="add-form" style="margin-top:14px;">
+    <form method="post" action="{{ url_for('measurements_add') }}" class="add-form" enctype="multipart/form-data" id="measurementAddForm" style="margin-top:14px;">
+      <div class="field wide">
+        <label>기밀테스트 결과지 (PDF, 선택)</label>
+        <input type="file" name="result_file" id="resultFileInput" accept=".pdf,.jpg,.jpeg,.png">
+        <span class="muted" id="resultFileHint" style="font-size:11px;">PDF를 올리면 인식 가능한 항목을 자동으로 채웁니다. 나머지 빈 칸은 직접 입력해 주세요.</span>
+      </div>
       <div class="field"><label>CODE</label><input type="text" name="code"></div>
-      <div class="field wide"><label>실측주소 / 출처</label><input type="text" name="source"></div>
-      <div class="field"><label>준공연도</label><input type="number" name="built_year"></div>
+      <div class="field wide"><label>실측주소 / 출처</label><input type="text" name="source" id="f_source"></div>
+      <div class="field"><label>준공연도</label><input type="number" name="built_year" id="f_built_year"></div>
       <div class="field"><label>측정연도</label><input type="number" name="measured_year"></div>
-      <div class="field"><label>연면적 [㎡]</label><input type="number" step="0.01" name="floor_area"></div>
+      <div class="field"><label>연면적 [㎡]</label><input type="number" step="0.01" name="floor_area" id="f_floor_area"></div>
       <div class="field"><label>층고 [m]</label><input type="number" step="0.01" name="floor_height"></div>
-      <div class="field"><label>부피 [㎥]</label><input type="number" step="0.01" name="volume"></div>
-      <div class="field"><label>A/V</label><input type="number" step="0.0001" name="av_ratio"></div>
+      <div class="field"><label>부피 [㎥]</label><input type="number" step="0.01" name="volume" id="f_volume"></div>
+      <div class="field"><label>A/V</label><input type="number" step="0.0001" name="av_ratio" id="f_av_ratio"></div>
       <div class="field"><label>WWR [%]</label><input type="number" step="0.01" name="wwr"></div>
-      <div class="field"><label>기밀성능 ACH50 [h⁻¹] *</label><input type="number" step="0.01" name="ach50"></div>
+      <div class="field"><label>기밀성능 ACH50 [h⁻¹] *</label><input type="number" step="0.01" name="ach50" id="f_ach50"></div>
       <div class="field"><label>구조</label><input type="text" name="structure"></div>
       <div class="field"><label>창종류</label><input type="text" name="window_type"></div>
       <div class="field"><label>용도</label><input type="text" name="building_use" placeholder="예: 단독주택, 공동주택"></div>
+      <div class="field"><label>시험일자</label><input type="text" name="test_date" id="f_test_date" placeholder="예: 2026-03-17"></div>
+      <div class="field"><label>시험방법</label><input type="text" name="test_method" id="f_test_method" placeholder="예: Method 1"></div>
+      <div class="field"><label>시험기준</label><input type="text" name="test_standard" id="f_test_standard" placeholder="예: ISO 9972"></div>
+      <div class="field wide"><label>측정자/시험기관</label><input type="text" name="technician" id="f_technician"></div>
       <div class="add-form-actions" style="grid-column: 1/-1;">
         <button type="submit">추가</button>
       </div>
@@ -75,7 +84,8 @@
     <thead>
       <tr>
         <th>CODE</th><th>실측주소/출처</th><th>준공</th><th>측정연도</th><th>연면적</th>
-        <th>층고</th><th>부피</th><th>A/V</th><th>WWR</th><th>ACH50</th><th>구조</th><th>창종류</th><th>용도</th><th></th>
+        <th>층고</th><th>부피</th><th>A/V</th><th>WWR</th><th>ACH50</th><th>구조</th><th>창종류</th><th>용도</th>
+        <th>시험일자</th><th>시험방법</th><th>시험기준</th><th>측정자</th><th>결과지</th><th></th>
       </tr>
     </thead>
     <tbody>
@@ -94,6 +104,15 @@
         <td>{{ m.structure or '' }}</td>
         <td>{{ m.window_type or '' }}</td>
         <td>{{ m.building_use or '' }}</td>
+        <td>{{ m.test_date or '' }}</td>
+        <td class="tag-list" style="white-space:normal; max-width:160px;">{{ m.test_method or '' }}</td>
+        <td>{{ m.test_standard or '' }}</td>
+        <td class="tag-list" style="white-space:normal; max-width:160px;">{{ m.technician or '' }}</td>
+        <td>
+          {% if m.result_file %}
+          <a href="{{ url_for('measurements_result_file', mid=m.id) }}" target="_blank" class="badge good">보기</a>
+          {% endif %}
+        </td>
         <td>
           <form method="post" action="{{ url_for('measurements_delete', mid=m.id) }}" onsubmit="return confirm('삭제하시겠습니까?');">
             <button type="submit" class="secondary" style="padding:4px 8px; font-size:11px;">삭제</button>
@@ -107,6 +126,54 @@
 </div>
 
 <script>
+// 결과지 PDF 선택 시 자동으로 인식 가능한 항목만 채우기 (빈 칸만 - 이미 입력된 값은 덮어쓰지 않음)
+(function () {
+  const fileInput = document.getElementById('resultFileInput');
+  const hint = document.getElementById('resultFileHint');
+  if (!fileInput) return;
+
+  const FIELD_MAP = {
+    test_date: 'f_test_date',
+    technician: 'f_technician',
+    source: 'f_source',
+    test_standard: 'f_test_standard',
+    test_method: 'f_test_method',
+    volume: 'f_volume',
+    floor_area: 'f_floor_area',
+    built_year: 'f_built_year',
+    ach50: 'f_ach50',
+  };
+
+  fileInput.addEventListener('change', () => {
+    const file = fileInput.files[0];
+    if (!file || !file.name.toLowerCase().endsWith('.pdf')) return;
+    hint.textContent = '결과지를 읽는 중...';
+    const fd = new FormData();
+    fd.append('file', file);
+    fetch("{{ url_for('api_parse_result_file') }}", { method: 'POST', body: fd })
+      .then(r => r.json())
+      .then(d => {
+        const fields = d.fields || {};
+        let filled = 0;
+        Object.entries(FIELD_MAP).forEach(([key, elId]) => {
+          if (fields[key] === undefined || fields[key] === null) return;
+          const el = document.getElementById(elId);
+          if (el && !el.value) { el.value = fields[key]; filled++; }
+        });
+        // 외피면적은 신축 DB에 별도 필드가 없어 A/V(외피면적/부피)로 환산해 채움
+        const avEl = document.getElementById('f_av_ratio');
+        if (avEl && !avEl.value && fields.envelope_area && fields.volume) {
+          avEl.value = (fields.envelope_area / fields.volume).toFixed(4);
+          filled++;
+        }
+        hint.textContent = filled > 0
+          ? `결과지에서 ${filled}개 항목을 자동으로 채웠습니다. 나머지는 직접 입력해 주세요.`
+          : '이 결과지에서는 자동으로 인식 가능한 항목을 찾지 못했습니다. 직접 입력해 주세요.';
+      })
+      .catch(() => { hint.textContent = '결과지 자동 인식에 실패했습니다. 직접 입력해 주세요.'; });
+  });
+})();
+
 const seriesBlue = getComputedStyle(document.documentElement).getPropertyValue('--series-1').trim();
 const seriesOrange = getComputedStyle(document.documentElement).getPropertyValue('--series-2').trim();
 const seriesAqua = getComputedStyle(document.documentElement).getPropertyValue('--series-3').trim();
