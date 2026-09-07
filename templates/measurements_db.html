@@ -4,14 +4,80 @@
 <h1>기밀성능 (신축) DB 관리</h1>
 <p class="subtitle">전체 {{ total }}건 누적 · 직접 입력하거나 엑셀 파일을 업로드해 데이터를 계속 쌓을 수 있습니다. <a href="{{ url_for('measurements_list') }}">진단하기 페이지로 이동 →</a></p>
 
+<div class="card filter-card">
+  <form method="get" id="filterForm" class="filter-bar">
+    <div class="field">
+      <label>구조</label>
+      <select name="structure">
+        <option value="">전체</option>
+        {% for s in structures %}
+        <option value="{{ s }}" {{ 'selected' if filters.structure == s }}>{{ s }}</option>
+        {% endfor %}
+        <option value="__empty__" {{ 'selected' if filters.structure == '__empty__' }}>미상</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>자료구분</label>
+      <select name="data_source">
+        <option value="">전체</option>
+        {% for d in data_sources %}
+        <option value="{{ d }}" {{ 'selected' if filters.data_source == d }}>{{ d }}값만</option>
+        {% endfor %}
+        <option value="__empty__" {{ 'selected' if filters.data_source == '__empty__' }}>미분류</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>준공연도 구간</label>
+      <select name="bucket">
+        <option value="">전체</option>
+        {% for b in year_buckets %}
+        <option value="{{ b.code }}" {{ 'selected' if filters.bucket == b.code }}>{{ b.label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label>ACH50 범위</label>
+      <div class="range-pair">
+        <input type="number" step="0.01" name="ach_min" placeholder="최소" value="{{ filters.ach_min if filters.ach_min is not none }}">
+        <span>~</span>
+        <input type="number" step="0.01" name="ach_max" placeholder="최대" value="{{ filters.ach_max if filters.ach_max is not none }}">
+      </div>
+    </div>
+    <div class="field">
+      <label>측정연도 ≥</label>
+      <input type="number" name="year_from" placeholder="예: 2015" value="{{ filters.year_from if filters.year_from is not none }}">
+    </div>
+    <div class="field grow">
+      <label>검색 (CODE · 출처 · 주소)</label>
+      <input type="text" name="q" placeholder="예: 목조주택, 홍성군, A_074" value="{{ filters.q }}">
+    </div>
+    <div class="filter-actions">
+      <button type="submit">조회</button>
+      <a class="btn secondary" href="{{ url_for('measurements_db') }}">초기화</a>
+    </div>
+  </form>
+
+  <div class="filter-status">
+    {% if filter_summary %}
+      <strong>{{ matched }}건</strong> 조회됨 <span class="muted">/ 전체 {{ total }}건</span>
+      <span class="badge good" style="margin-left:6px;">{{ filter_summary }}</span>
+    {% else %}
+      <strong>{{ total }}건</strong> 전체 <span class="muted">— 조건을 걸면 아래 그래프와 목록이 함께 좁혀집니다</span>
+    {% endif %}
+    <span class="muted" style="margin-left:auto; font-size:11px;">이 화면의 주소(URL)에 조회 조건이 담기므로 그대로 복사해 공유할 수 있습니다.</span>
+  </div>
+</div>
+
 <div class="chart-grid">
   <div class="card">
-    <h2>구조별 평균 ACH50 (건수 상위 10개)</h2>
-    <div class="chart-wrap"><canvas id="structureChart"></canvas></div>
+    <h2>준공연도 구간별 ACH50 추이 <span class="muted" style="font-weight:400; font-size:12px;">(중앙값)</span></h2>
+    <p class="muted" style="font-size:11.5px; margin:-6px 0 8px;">문헌값과 실측값을 나눠서 봅니다. 두 계열이 크게 벌어지면 성능 차이가 아니라 자료 출처 차이일 수 있습니다.</p>
+    <div class="chart-wrap"><canvas id="trendChart"></canvas></div>
   </div>
   <div class="card">
-    <h2>준공연도별 ACH50</h2>
-    <div class="chart-wrap"><canvas id="yearChart"></canvas></div>
+    <h2>구조별 ACH50 분포 <span class="muted" style="font-weight:400; font-size:12px;">(상자 = 25~75%, 굵은 선 = 중앙값)</span></h2>
+    <p class="muted" style="font-size:11.5px; margin:-6px 0 8px;">표본 {{ small_sample_n }}건 미만은 회색으로 표시합니다 — 참고용으로만 보세요.</p>
+    <div class="chart-wrap"><canvas id="structureChart"></canvas></div>
   </div>
   <div class="card">
     <h2>WWR(창면적비) vs ACH50</h2>
@@ -25,23 +91,13 @@
 
 <div class="card">
   <div class="section-actions">
-    <h2 style="margin:0;">데이터 목록 (최근 500건)</h2>
+    <h2 style="margin:0;">데이터 목록 <span class="muted" style="font-weight:400; font-size:12px;">(조회 결과 {{ matched }}건 중 최근 500건)</span></h2>
     <div style="display:flex; gap:8px;">
-      <a class="btn secondary" href="{{ url_for('measurements_export') }}">엑셀로 내보내기</a>
+      <a class="btn secondary" id="exportLink" href="{{ url_for('measurements_export') }}">엑셀로 내보내기</a>
     </div>
   </div>
 
   <div class="toolbar">
-    <form method="get">
-      <select name="structure" onchange="this.form.submit()">
-        <option value="">구조 전체</option>
-        {% for s in structures %}
-        <option value="{{ s }}" {{ 'selected' if request.args.get('structure') == s }}>{{ s }}</option>
-        {% endfor %}
-      </select>
-      <input type="number" name="year_from" placeholder="측정연도 ≥" value="{{ request.args.get('year_from', '') }}" style="width:120px;" onchange="this.form.submit()">
-    </form>
-
     <form method="post" action="{{ url_for('measurements_upload') }}" enctype="multipart/form-data">
       <input type="file" name="file" accept=".xlsx,.xls" required>
       <button type="submit">엑셀 업로드</button>
@@ -57,6 +113,12 @@
         <span class="muted" id="resultFileHint" style="font-size:11px;">PDF를 올리면 인식 가능한 항목을 자동으로 채웁니다. 나머지 빈 칸은 직접 입력해 주세요.</span>
       </div>
       <div class="field"><label>CODE</label><input type="text" name="code"></div>
+      <div class="field"><label>자료구분</label>
+        <select name="data_source">
+          <option value="">CODE 접두로 자동 판정</option>
+          {% for d in data_sources %}<option value="{{ d }}">{{ d }}</option>{% endfor %}
+        </select>
+      </div>
       <div class="field wide"><label>실측주소 / 출처</label><input type="text" name="source" id="f_source"></div>
       <div class="field"><label>준공연도</label><input type="number" name="built_year" id="f_built_year"></div>
       <div class="field"><label>측정연도</label><input type="number" name="measured_year"></div>
@@ -73,6 +135,7 @@
       <div class="field"><label>시험방법</label><input type="text" name="test_method" id="f_test_method" placeholder="예: Method 1"></div>
       <div class="field"><label>시험기준</label><input type="text" name="test_standard" id="f_test_standard" placeholder="예: ISO 9972"></div>
       <div class="field wide"><label>측정자/시험기관</label><input type="text" name="technician" id="f_technician"></div>
+      <div class="field wide"><label>비고</label><textarea name="note" rows="2"></textarea></div>
       <div class="add-form-actions" style="grid-column: 1/-1;">
         <button type="submit">추가</button>
       </div>
@@ -83,15 +146,16 @@
   <table>
     <thead>
       <tr>
-        <th>CODE</th><th>실측주소/출처</th><th>준공</th><th>측정연도</th><th>연면적</th>
+        <th>CODE</th><th>자료구분</th><th>실측주소/출처</th><th>준공</th><th>측정연도</th><th>연면적</th>
         <th>층고</th><th>부피</th><th>A/V</th><th>WWR</th><th>ACH50</th><th>구조</th><th>창종류</th><th>용도</th>
-        <th>시험일자</th><th>시험방법</th><th>시험기준</th><th>측정자</th><th>결과지</th><th></th>
+        <th>시험일자</th><th>시험방법</th><th>시험기준</th><th>측정자</th><th>비고</th><th>결과지</th><th></th>
       </tr>
     </thead>
     <tbody>
       {% for m in rows %}
       <tr>
         <td>{{ m.code or '' }}</td>
+        <td>{% if m.data_source %}<span class="badge {{ 'good' if m.data_source == '실측' else 'warn' }}">{{ m.data_source }}</span>{% endif %}</td>
         <td class="tag-list" style="white-space:normal; max-width:280px;">{{ m.source or '' }}</td>
         <td>{{ m.built_year or '' }}</td>
         <td>{{ m.measured_year or '' }}</td>
@@ -108,6 +172,7 @@
         <td class="tag-list" style="white-space:normal; max-width:160px;">{{ m.test_method or '' }}</td>
         <td>{{ m.test_standard or '' }}</td>
         <td class="tag-list" style="white-space:normal; max-width:160px;">{{ m.technician or '' }}</td>
+        <td class="tag-list" style="white-space:normal; max-width:200px;">{{ m.note or '' }}</td>
         <td>
           {% if m.result_file %}
           <a href="{{ url_for('measurements_result_file', mid=m.id) }}" target="_blank" class="badge good">보기</a>
@@ -125,6 +190,7 @@
   </div>
 </div>
 
+<script src="{{ url_for('static', filename='js/chartjs-chart-boxplot.umd.min.js') }}"></script>
 <script>
 // 결과지 PDF 선택 시 자동으로 인식 가능한 항목만 채우기 (빈 칸만 - 이미 입력된 값은 덮어쓰지 않음)
 (function () {
@@ -183,54 +249,149 @@ Chart.defaults.font.family = "system-ui, -apple-system, 'Segoe UI', sans-serif";
 Chart.defaults.color = textMuted;
 Chart.defaults.borderColor = gridline;
 
-fetch("{{ url_for('api_measurements_chart_data') }}").then(r => r.json()).then(d => {
-  new Chart(document.getElementById('structureChart'), {
-    type: 'bar',
-    data: { labels: d.structure_labels, datasets: [{ label: '평균 ACH50', data: d.structure_avg, backgroundColor: seriesBlue, borderRadius: 4 }] },
-    options: {
-      plugins: {
-        legend: { display: false },
-        tooltip: { callbacks: { afterLabel: (ctx) => `표본 수: ${d.structure_count[ctx.dataIndex]}` } }
+// 목록 필터와 차트가 같은 쿼리스트링을 쓴다. 엑셀 내보내기도 같은 조건으로 맞춘다.
+const filterQuery = window.location.search.replace(/^\?/, '');
+const exportLink = document.getElementById('exportLink');
+if (exportLink && filterQuery) exportLink.href = exportLink.href.split('?')[0] + '?' + filterQuery;
+
+const GREY = '#9aa8ad';
+const chartUrl = "{{ url_for('api_measurements_chart_data') }}" + (filterQuery ? '?' + filterQuery : '');
+
+function noData(canvasId, msg) {
+  const el = document.getElementById(canvasId);
+  if (!el) return;
+  const p = document.createElement('p');
+  p.className = 'muted';
+  p.style.cssText = 'text-align:center; padding:40px 0; font-size:12px;';
+  p.textContent = msg;
+  el.replaceWith(p);
+}
+
+fetch(chartUrl).then(r => r.json()).then(d => {
+  const SMALL = d.small_sample_n;
+
+  // 1) 준공연도 구간별 중앙값 추이 - 자료구분(문헌/실측)별 계열
+  if (d.trend_series.length) {
+    const colorOf = { '문헌': seriesOrange, '실측': seriesBlue, '전체': GREY };
+    new Chart(document.getElementById('trendChart'), {
+      type: 'line',
+      data: {
+        labels: d.trend_labels,
+        datasets: d.trend_series.map(s => ({
+          label: s.label,
+          data: s.medians,
+          borderColor: colorOf[s.label] || seriesAqua,
+          backgroundColor: colorOf[s.label] || seriesAqua,
+          borderDash: s.label === '전체' ? [5, 4] : [],
+          borderWidth: s.label === '전체' ? 1.5 : 2.5,
+          pointRadius: s.counts.map(n => (n === 0 ? 0 : (n < SMALL ? 3 : 5))),
+          pointStyle: s.counts.map(n => (n < SMALL ? 'triangle' : 'circle')),
+          spanGaps: true,
+          tension: 0.25,
+        })),
       },
-      scales: { y: { beginAtZero: true, title: { display: true, text: 'ACH50 [h⁻¹]' } } }
-    }
-  });
+      options: {
+        plugins: {
+          tooltip: {
+            callbacks: {
+              label: (ctx) => {
+                const s = d.trend_series[ctx.datasetIndex];
+                const n = s.counts[ctx.dataIndex];
+                if (ctx.parsed.y === null) return `${s.label}: 데이터 없음`;
+                return `${s.label} 중앙값 ${ctx.parsed.y} (n=${n})` + (n < SMALL ? ' ⚠ 표본 부족' : '');
+              },
+            },
+          },
+        },
+        scales: {
+          x: { title: { display: true, text: '준공연도 구간' } },
+          y: { beginAtZero: true, title: { display: true, text: 'ACH50 중앙값 [h⁻¹]' } },
+        },
+      },
+    });
+  } else {
+    noData('trendChart', '조회 조건에 맞는 준공연도 데이터가 없습니다.');
+  }
 
-  new Chart(document.getElementById('yearChart'), {
-    type: 'scatter',
-    data: { datasets: [{ label: '건물', data: d.year_ach, backgroundColor: seriesBlue, pointRadius: 4 }] },
-    options: {
-      plugins: { legend: { display: false } },
-      scales: {
-        x: { title: { display: true, text: '준공연도' } },
-        y: { title: { display: true, text: 'ACH50 [h⁻¹]' }, beginAtZero: true }
-      }
-    }
-  });
+  // 2) 구조별 분포 - 박스플롯 (표본 부족은 회색)
+  if (d.structure_labels.length) {
+    // 0 이하 값이 하나라도 있으면 로그축을 쓸 수 없다
+    const allPositive = d.structure_stats.every(s => s.abs_min > 0);
+    const spread = Math.max(...d.structure_stats.map(s => s.abs_max)) /
+                   Math.min(...d.structure_stats.map(s => s.abs_min || 1));
+    const useLogScale = allPositive && spread >= 50;
+    new Chart(document.getElementById('structureChart'), {
+      type: 'boxplot',
+      data: {
+        labels: d.structure_labels.map((l, i) => `${l} (${d.structure_stats[i].n})`),
+        datasets: [{
+          label: 'ACH50 분포',
+          data: d.structure_stats.map(s => ({
+            min: s.min, q1: s.q1, median: s.median, q3: s.q3, max: s.max, mean: s.mean,
+            items: [], outliers: s.outliers,
+          })),
+          backgroundColor: d.structure_stats.map(s => (s.small ? GREY + '55' : seriesBlue + '55')),
+          borderColor: d.structure_stats.map(s => (s.small ? GREY : seriesBlue)),
+          borderWidth: 1.5,
+          outlierRadius: 2,
+          outlierBackgroundColor: GREY,
+          itemRadius: 0,
+        }],
+      },
+      options: {
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              afterBody: (items) => {
+                const s = d.structure_stats[items[0].dataIndex];
+                const lines = [`표본 ${s.n}건 · 평균 ${s.mean} · 전체범위 ${s.abs_min}~${s.abs_max}`];
+                if (s.outlier_count) lines.push(`이상치 ${s.outlier_count}건은 점으로 표시`);
+                if (s.small) lines.push('⚠ 표본이 적어 참고용입니다');
+                return lines;
+              },
+            },
+          },
+        },
+        // ACH50은 0.09 ~ 81.8 로 세 자릿수 가까이 벌어져서, 선형축이면 낮은 값들이
+        // 바닥에 눌려 구분이 안 된다. 로그축이 분포를 제대로 보여준다.
+        scales: {
+          y: {
+            type: useLogScale ? 'logarithmic' : 'linear',
+            title: { display: true, text: 'ACH50 [h⁻¹]' + (useLogScale ? ' — 로그 눈금' : '') },
+            ticks: { callback: (v) => (Number(v).toString().match(/^[1-9]0*(\.\d)?$/) || v < 1 ? v : '') },
+          },
+        },
+      },
+    });
+  } else {
+    noData('structureChart', '조회 조건에 맞는 구조 데이터가 없습니다.');
+  }
 
-  new Chart(document.getElementById('wwrChart'), {
-    type: 'scatter',
-    data: { datasets: [{ label: '건물', data: d.wwr_ach, backgroundColor: seriesAqua, pointRadius: 4 }] },
-    options: {
-      plugins: { legend: { display: false } },
-      scales: {
-        x: { title: { display: true, text: 'WWR [%]' } },
-        y: { title: { display: true, text: 'ACH50 [h⁻¹]' }, beginAtZero: true }
-      }
-    }
-  });
+  // 3~4) 산점도 - 자료구분별로 색을 나눔
+  function scatterChart(canvasId, points, xLabel) {
+    if (!points.length) { noData(canvasId, `조회 조건에 ${xLabel} 값을 가진 데이터가 없습니다.`); return; }
+    const groups = { '실측': [], '문헌': [], '미분류': [] };
+    points.forEach(p => (groups[p.src] || groups['미분류']).push(p));
+    const colorOf = { '문헌': seriesOrange, '실측': seriesBlue, '미분류': GREY };
+    new Chart(document.getElementById(canvasId), {
+      type: 'scatter',
+      data: {
+        datasets: Object.entries(groups).filter(([, v]) => v.length).map(([k, v]) => ({
+          label: `${k} (${v.length})`, data: v, backgroundColor: colorOf[k], pointRadius: 3.5,
+        })),
+      },
+      options: {
+        scales: {
+          x: { title: { display: true, text: xLabel } },
+          y: { title: { display: true, text: 'ACH50 [h⁻¹]' }, beginAtZero: true },
+        },
+      },
+    });
+  }
 
-  new Chart(document.getElementById('avChart'), {
-    type: 'scatter',
-    data: { datasets: [{ label: '건물', data: d.av_ach, backgroundColor: seriesOrange, pointRadius: 4 }] },
-    options: {
-      plugins: { legend: { display: false } },
-      scales: {
-        x: { title: { display: true, text: 'A/V' } },
-        y: { title: { display: true, text: 'ACH50 [h⁻¹]' }, beginAtZero: true }
-      }
-    }
-  });
+  scatterChart('wwrChart', d.wwr_ach, 'WWR [%]');
+  scatterChart('avChart', d.av_ach, 'A/V');
 });
 </script>
 {% endblock %}

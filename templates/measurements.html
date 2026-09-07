@@ -25,6 +25,18 @@
         </select>
       </div>
 
+      <div class="diagnose-sub-filter">
+        <div class="diagnose-field-label">비교 대상 자료</div>
+        <select id="dataSourceSelect">
+          <option value="all">전체 (문헌 + 실측)</option>
+          <option value="문헌">문헌값만</option>
+          <option value="실측">실측값만</option>
+        </select>
+        <p class="muted" style="font-size:11px; margin:6px 0 0; line-height:1.5;">
+          문헌값(논문 인용)과 실측값은 분포가 크게 다릅니다. 비교 대상을 좁히면 더 정확한 백분위가 나옵니다.
+        </p>
+      </div>
+
       <div class="diagnose-field-label">기밀 성능 값</div>
       <div class="diagnose-input-wrap">
         <input type="number" step="0.01" id="diagnoseValueInput" placeholder="기밀 성능 값">
@@ -66,8 +78,18 @@
     usage: '용도별 기밀성능 범위 (단위: h⁻¹ ACH50)'
   };
 
+  // 데이터가 하나도 없는 모드(예: 용도 필드가 전부 비어 있을 때의 '용도별')는
+  // 빈 화면만 나오므로 버튼 자체를 숨긴다. 데이터가 채워지면 자동으로 다시 나타난다.
+  function applyAvailableModes(available) {
+    if (!available || !available.length) return;
+    document.querySelectorAll('.mode-btn').forEach(btn => {
+      btn.hidden = !available.includes(btn.dataset.mode);
+    });
+  }
+
   let currentMode = 'year';
   let yearFilter = 'all';
+  let dataSource = 'all';       // 전체 / 문헌 / 실측
   let categories = [];       // [{key, label, n, values}]
   let boxplotChart = null;
   let selectedIndex = 0;
@@ -216,7 +238,8 @@
   }
 
   function loadGroups() {
-    const url = `{{ url_for('api_measurements_groups') }}?mode=${currentMode}&year_filter=${yearFilter}`;
+    const url = `{{ url_for('api_measurements_groups') }}?mode=${currentMode}&year_filter=${yearFilter}`
+              + `&data_source=${encodeURIComponent(dataSource)}`;
     return fetch(url).then(r => r.json()).then(d => {
       categories = d.categories;
       selectedIndex = 0;
@@ -248,6 +271,11 @@
     loadGroups();
   });
 
+  document.getElementById('dataSourceSelect').addEventListener('change', (e) => {
+    dataSource = e.target.value;
+    loadGroups();
+  });
+
   document.getElementById('diagnoseBtn').addEventListener('click', () => {
     const key = selectedCategoryKey();
     const value = parseFloat(document.getElementById('diagnoseValueInput').value);
@@ -255,7 +283,8 @@
       alert('분류 항목과 기밀 성능 값을 입력해 주세요.');
       return;
     }
-    const url = `{{ url_for('api_measurements_diagnose') }}?mode=${currentMode}&category=${encodeURIComponent(key)}&year_filter=${yearFilter}&value=${value}`;
+    const url = `{{ url_for('api_measurements_diagnose') }}?mode=${currentMode}&category=${encodeURIComponent(key)}`
+              + `&year_filter=${yearFilter}&data_source=${encodeURIComponent(dataSource)}&value=${value}`;
     fetch(url).then(r => r.json()).then(d => {
       if (!d.n) {
         alert('해당 항목에는 아직 비교할 데이터가 없습니다.');
@@ -268,7 +297,8 @@
       badge.textContent = d.grade;
       badge.className = 'badge ' + d.grade_class;
       document.getElementById('diagnoseStatsText').textContent =
-        `이 항목 사례 ${d.n}건 중 상위 ${d.top_percent}% (평균 ${d.avg} h⁻¹)`;
+        `이 항목 사례 ${d.n}건 중 상위 ${d.top_percent}% (중앙값 ${d.median} · 평균 ${d.avg} h⁻¹)`
+        + (dataSource === 'all' ? '' : ` — ${dataSource}값 기준`);
 
       selectedIndex = categories.findIndex(c => c.key === key);
       markerPoint = { x: selectedIndex, y: value, label: String(value) };
@@ -278,6 +308,7 @@
 
   // 준공연도 서브필터 옵션 채우기 (첫 groups 응답에서 year_buckets 받아옴)
   fetch(`{{ url_for('api_measurements_groups') }}?mode=year&year_filter=all`).then(r => r.json()).then(d => {
+    applyAvailableModes(d.available_modes);
     const sel = document.getElementById('yearFilterSelect');
     d.year_buckets.forEach(b => {
       const opt = document.createElement('option');

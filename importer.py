@@ -4,7 +4,8 @@
 두 종류의 엑셀 구조를 인식합니다.
 1) 신축/기존 실측 기밀성능 데이터베이스
    컬럼(순서 무관, 이름으로 매칭): CODE, 실측주소(출처/주소), 준공연도, 측정연도,
-   연면적, 층고, 부피, A/V, WWR, 기밀성능(ACH50), 구조, 창종류
+   연면적, 층고, 부피, A/V, WWR, 기밀성능(ACH50), 구조, 창종류, 용도,
+   시험일자, 시험방법, 시험기준, 측정자, 비고
 
 2) 리모델링 전후 비교 데이터
    컬럼: 건물번호, 주소, 연면적, 부피, 외피면적,
@@ -16,7 +17,7 @@
 import re
 import openpyxl
 
-from models import Measurement, RemodelingCase, to_float, to_int, to_str
+from models import Measurement, RemodelingCase, to_float, to_int, to_str, derive_data_source
 
 
 def _normalize(text):
@@ -65,8 +66,19 @@ def import_measurements(file_stream):
     col_test_method = _find_col(header_map, "시험방법")
     col_test_standard = _find_col(header_map, "시험기준")
     col_technician = _find_col(header_map, "측정자", "시험기관")
+    col_note = _find_col(header_map, "비고")
+    col_data_source = _find_col(header_map, "자료구분")
 
     added, skipped, errors = 0, 0, []
+
+    # 같은 파일을 두 번 올려도 중복이 쌓이지 않도록, 이미 있는 기록의 키를 미리 모아둔다.
+    # 키: (CODE, 실측주소, 준공연도, ACH50) — 하나라도 다르면 새 기록(재측정)으로 본다.
+    seen = {
+        (m.code, m.source, m.built_year, m.ach50)
+        for m in Measurement.query.with_entities(
+            Measurement.code, Measurement.source, Measurement.built_year, Measurement.ach50
+        )
+    }
 
     for r in range(2, ws.max_row + 1):
         row_vals = [ws.cell(row=r, column=c).value for c in range(1, ws.max_column + 1)]
@@ -82,9 +94,16 @@ def import_measurements(file_stream):
             skipped += 1
             continue
 
+        key = (code, to_str(get(col_source)), to_int(get(col_built)), ach50)
+        if key in seen:
+            skipped += 1
+            continue
+        seen.add(key)
+
         try:
             m = Measurement(
                 code=code,
+                data_source=to_str(get(col_data_source)) or derive_data_source(code),
                 source=to_str(get(col_source)),
                 built_year=to_int(get(col_built)),
                 measured_year=to_int(get(col_measured)),
@@ -101,6 +120,7 @@ def import_measurements(file_stream):
                 test_method=to_str(get(col_test_method)),
                 test_standard=to_str(get(col_test_standard)),
                 technician=to_str(get(col_technician)),
+                note=to_str(get(col_note)),
             )
             from models import db
             db.session.add(m)
@@ -135,6 +155,15 @@ def import_remodeling(file_stream):
     col_technician = _find_col(header_map, "측정자", "시험기관")
 
     added, skipped, errors = 0, 0, []
+
+    # 중복 업로드 방지 — 키: (건물번호, 측정순서, 전ACH, 후ACH)
+    seen = {
+        (c.building_no, c.stage_order, c.ach_before, c.ach_after)
+        for c in RemodelingCase.query.with_entities(
+            RemodelingCase.building_no, RemodelingCase.stage_order,
+            RemodelingCase.ach_before, RemodelingCase.ach_after,
+        )
+    }
 
     last_building_no = None
     last_addr = None
@@ -192,6 +221,12 @@ def import_remodeling(file_stream):
         if before is None and after is None:
             skipped += 1
             continue
+
+        key = (last_building_no, stage_order, before, after)
+        if key in seen:
+            skipped += 1
+            continue
+        seen.add(key)
 
         try:
             case = RemodelingCase(

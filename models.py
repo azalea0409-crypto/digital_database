@@ -41,12 +41,35 @@ def to_str(value):
     return s
 
 
+# CODE 접두 -> 자료구분. A_ 계열은 논문/문헌에서 옮겨 적은 값,
+# B_/C_/D_ 계열은 직접 측정한 실측값이다. 문헌값과 실측값은 분포가 크게 달라
+# (예: 2018년 이후 신축 철근콘크리트조 평균 A군 3.35 vs B군 0.57)
+# 섞어서 평균을 내면 통계가 왜곡되므로 조회 화면에서 반드시 구분해야 한다.
+DATA_SOURCE_LITERATURE = "문헌"
+DATA_SOURCE_FIELD = "실측"
+_CODE_PREFIX_TO_SOURCE = {
+    "A": DATA_SOURCE_LITERATURE,
+    "B": DATA_SOURCE_FIELD,
+    "C": DATA_SOURCE_FIELD,
+    "D": DATA_SOURCE_FIELD,
+}
+
+
+def derive_data_source(code):
+    """CODE 접두 문자로 자료구분을 추정. 알 수 없으면 None."""
+    s = to_str(code)
+    if not s:
+        return None
+    return _CODE_PREFIX_TO_SOURCE.get(s[0].upper())
+
+
 class Measurement(db.Model):
     """신축/기존 건물 기밀성능 실측·문헌 데이터베이스"""
     __tablename__ = "measurements"
 
     id = db.Column(db.Integer, primary_key=True)
     code = db.Column(db.String(64), index=True)                 # CODE
+    data_source = db.Column(db.String(20), index=True)           # 자료구분: 문헌 / 실측 (CODE 접두에서 자동 판정)
     source = db.Column(db.String(500))                           # 실측주소 / 출처(문헌명 또는 주소)
     built_year = db.Column(db.Integer)                           # 준공연도
     measured_year = db.Column(db.Integer)                        # 측정연도
@@ -63,6 +86,7 @@ class Measurement(db.Model):
     test_method = db.Column(db.String(200))                      # 시험방법 (예: Method 1, A 등)
     test_standard = db.Column(db.String(100))                    # 시험기준 (예: ISO 9972, EN 13829)
     technician = db.Column(db.String(200))                       # 측정자/시험기관
+    note = db.Column(db.Text)                                    # 비고 (원표기·특이사항 등 자유 기재)
     result_file = db.Column(db.String(500))                      # 첨부된 기밀테스트 결과지(PDF/이미지) 경로 - DATA_DIR 기준 상대경로
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -71,6 +95,7 @@ class Measurement(db.Model):
         return {
             "id": self.id,
             "code": self.code,
+            "data_source": self.data_source,
             "source": self.source,
             "built_year": self.built_year,
             "measured_year": self.measured_year,
@@ -87,6 +112,7 @@ class Measurement(db.Model):
             "test_method": self.test_method,
             "test_standard": self.test_standard,
             "technician": self.technician,
+            "note": self.note,
             "result_file": self.result_file,
         }
 

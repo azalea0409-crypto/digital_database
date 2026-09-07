@@ -195,3 +195,35 @@ tr:hover td { background: rgba(42, 120, 214, 0.04); }
     --good: #0ca30c;
   }
 }
+
+/* ---- 신축 DB 조회 필터 바 (목록·차트 공통 조건) ---- */
+.filter-card { margin-bottom: 20px; }
+.filter-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  align-items: end;
+}
+.filter-bar .field { display: flex; flex-direction: column; min-width: 0; }
+.filter-bar .field.grow { grid-column: span 2; }
+.filter-bar label { font-size: 11px; color: var(--text-muted); margin-bottom: 4px; }
+.filter-bar .range-pair { display: flex; align-items: center; gap: 6px; }
+.filter-bar .range-pair input { min-width: 0; flex: 1; }
+.filter-bar .range-pair span { color: var(--text-muted); font-size: 12px; }
+.filter-actions { display: flex; gap: 8px; align-items: center; }
+.filter-actions .btn, .filter-actions button { white-space: nowrap; }
+.filter-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+@media (max-width: 640px) {
+  .filter-bar { grid-template-columns: 1fr; }
+  .filter-bar .field.grow { grid-column: span 1; }
+}

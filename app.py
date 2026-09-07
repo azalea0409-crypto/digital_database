@@ -17,7 +17,8 @@ from datetime import datetime
 from flask import Flask, render_template, request, redirect, url_for, jsonify, send_file, send_from_directory, flash
 from werkzeug.utils import secure_filename
 
-from models import db, Measurement, RemodelingCase
+from models import (db, Measurement, RemodelingCase, derive_data_source,
+                    DATA_SOURCE_LITERATURE, DATA_SOURCE_FIELD)
 from migrate import run_auto_migrate
 import importer
 from pdf_parser import parse_result_pdf
@@ -68,8 +69,16 @@ def _bucket_by_code(code):
     return None
 
 
-def _rows_in_bucket(bucket):
+def _apply_data_source(q, data_source):
+    """data_source: '문헌' / '실측' / None·'all' (구분 없음)"""
+    if data_source and data_source != "all":
+        q = q.filter(Measurement.data_source == data_source)
+    return q
+
+
+def _rows_in_bucket(bucket, data_source=None):
     q = Measurement.query.filter(Measurement.ach50.isnot(None), Measurement.built_year.isnot(None))
+    q = _apply_data_source(q, data_source)
     if bucket["min"] is not None:
         q = q.filter(Measurement.built_year >= bucket["min"])
     if bucket["max"] is not None:
@@ -91,10 +100,143 @@ def _apply_year_filter(q, year_filter):
     return q
 
 
-def _grouped_categories(field_name, year_filter=None, top_n=6, other_label="기타", empty_label="미상"):
+SMALL_SAMPLE_N = 5          # 이 미만이면 통계로 쓰기엔 표본이 부족하다고 표시
+DATA_SOURCE_OPTIONS = [DATA_SOURCE_LITERATURE, DATA_SOURCE_FIELD]
+
+
+def _median(values):
+    if not values:
+        return None
+    s = sorted(values)
+    n = len(s)
+    mid = n // 2
+    return s[mid] if n % 2 else (s[mid - 1] + s[mid]) / 2
+
+
+def _quantile(sorted_values, p):
+    """선형보간 분위수 (numpy 없이)"""
+    if not sorted_values:
+        return None
+    if len(sorted_values) == 1:
+        return sorted_values[0]
+    pos = (len(sorted_values) - 1) * p
+    lo = int(pos)
+    hi = min(lo + 1, len(sorted_values) - 1)
+    frac = pos - lo
+    return sorted_values[lo] * (1 - frac) + sorted_values[hi] * frac
+
+
+def _box_stats(values):
+    """박스플롯용 요약통계.
+
+    위스커는 1.5×IQR 안쪽의 마지막 실제 값까지만 그린다. 최솟값·최댓값을 그대로
+    쓰면 ACH50 81.8 같은 극단값 하나가 y축을 통째로 늘려서 상자가 납작해진다.
+    범위를 벗어난 값은 outliers 로 따로 넘긴다.
+    """
+    s = sorted(v for v in values if v is not None)
+    if not s:
+        return None
+    q1 = _quantile(s, 0.25)
+    q3 = _quantile(s, 0.75)
+    iqr = q3 - q1
+    lo_fence, hi_fence = q1 - 1.5 * iqr, q3 + 1.5 * iqr
+    inside = [v for v in s if lo_fence <= v <= hi_fence] or s
+    outliers = [v for v in s if v < lo_fence or v > hi_fence]
+    return {
+        "n": len(s),
+        "min": round(inside[0], 2),
+        "q1": round(q1, 2),
+        "median": round(_quantile(s, 0.5), 2),
+        "q3": round(q3, 2),
+        "max": round(inside[-1], 2),
+        "mean": round(sum(s) / len(s), 2),
+        "abs_min": round(s[0], 2),
+        "abs_max": round(s[-1], 2),
+        "outliers": [round(v, 2) for v in outliers[:200]],
+        "outlier_count": len(outliers),
+        "small": len(s) < SMALL_SAMPLE_N,
+    }
+
+
+# --------------------------------------------------- 신축 조회 필터 ----
+# 목록·차트가 같은 필터를 공유하도록 한 곳에서 만들고 한 곳에서 적용한다.
+def _read_filters(args):
+    return {
+        "structure": (args.get("structure") or "").strip(),
+        "data_source": (args.get("data_source") or "").strip(),
+        "bucket": (args.get("bucket") or "").strip(),          # 준공연도 구간 코드
+        "built_from": args.get("built_from", type=int),
+        "built_to": args.get("built_to", type=int),
+        "year_from": args.get("year_from", type=int),          # 측정연도 ≥
+        "ach_min": args.get("ach_min", type=float),
+        "ach_max": args.get("ach_max", type=float),
+        "q": (args.get("q") or "").strip(),                    # CODE·출처·주소 검색
+    }
+
+
+def _apply_filters(query, f):
+    if f["structure"]:
+        if f["structure"] == "__empty__":
+            query = query.filter((Measurement.structure.is_(None)) | (Measurement.structure == ""))
+        else:
+            query = query.filter(Measurement.structure == f["structure"])
+    if f["data_source"]:
+        if f["data_source"] == "__empty__":
+            query = query.filter(Measurement.data_source.is_(None))
+        else:
+            query = query.filter(Measurement.data_source == f["data_source"])
+    if f["bucket"] and f["bucket"] != "all":
+        b = _bucket_by_code(f["bucket"])
+        if b:
+            query = query.filter(Measurement.built_year.isnot(None))
+            if b["min"] is not None:
+                query = query.filter(Measurement.built_year >= b["min"])
+            if b["max"] is not None:
+                query = query.filter(Measurement.built_year <= b["max"])
+    if f["built_from"] is not None:
+        query = query.filter(Measurement.built_year >= f["built_from"])
+    if f["built_to"] is not None:
+        query = query.filter(Measurement.built_year <= f["built_to"])
+    if f["year_from"] is not None:
+        query = query.filter(Measurement.measured_year >= f["year_from"])
+    if f["ach_min"] is not None:
+        query = query.filter(Measurement.ach50 >= f["ach_min"])
+    if f["ach_max"] is not None:
+        query = query.filter(Measurement.ach50 <= f["ach_max"])
+    if f["q"]:
+        like = f"%{f['q']}%"
+        query = query.filter((Measurement.code.ilike(like)) | (Measurement.source.ilike(like)))
+    return query
+
+
+def _filter_summary(f):
+    """현재 걸린 조건을 사람이 읽는 문장으로 (화면 상단 표시용)"""
+    parts = []
+    if f["structure"]:
+        parts.append("구조 미상" if f["structure"] == "__empty__" else f"구조 {f['structure']}")
+    if f["data_source"]:
+        parts.append("자료구분 미분류" if f["data_source"] == "__empty__" else f"{f['data_source']}값만")
+    if f["bucket"] and f["bucket"] != "all":
+        b = _bucket_by_code(f["bucket"])
+        if b:
+            parts.append(f"준공 {b['label']}")
+    if f["built_from"] is not None or f["built_to"] is not None:
+        parts.append(f"준공 {f['built_from'] or ''}~{f['built_to'] or ''}")
+    if f["year_from"] is not None:
+        parts.append(f"측정연도 {f['year_from']}년 이후")
+    if f["ach_min"] is not None or f["ach_max"] is not None:
+        parts.append(f"ACH50 {f['ach_min'] if f['ach_min'] is not None else ''}~{f['ach_max'] if f['ach_max'] is not None else ''}")
+    if f["q"]:
+        parts.append(f'"{f["q"]}" 검색')
+    return " · ".join(parts)
+
+
+def _grouped_categories(field_name, year_filter=None, top_n=6, other_label="기타", empty_label="미상",
+                        data_source=None):
     """구조/용도 등 필드 값으로 그룹핑 - 상위 top_n개 + 나머지는 '기타'로 묶음"""
     q = Measurement.query.filter(Measurement.ach50.isnot(None))
     q = _apply_year_filter(q, year_filter)
+    q = _apply_data_source(q, data_source)
     rows = q.all()
 
     groups = {}
@@ -119,16 +261,18 @@ def _grouped_categories(field_name, year_filter=None, top_n=6, other_label="기�
     return result
 
 
-def _categories_for_mode(mode, year_filter=None):
+def _categories_for_mode(mode, year_filter=None, data_source=None):
     """진단하기 모드(전체/구조별/용도별)에 따른 카테고리 목록 반환"""
     if mode == "structure":
-        return _grouped_categories("structure", year_filter=year_filter, empty_label="미상")
+        return _grouped_categories("structure", year_filter=year_filter,
+                                   empty_label="미상", data_source=data_source)
     if mode == "usage":
-        return _grouped_categories("building_use", year_filter=year_filter, empty_label="미분류")
+        return _grouped_categories("building_use", year_filter=year_filter,
+                                   empty_label="미분류", data_source=data_source)
     # mode == "year" (기본값/전체)
     result = []
     for b in YEAR_BUCKETS:
-        rows = _rows_in_bucket(b)
+        rows = _rows_in_bucket(b, data_source=data_source)
         values = [r.ach50 for r in rows]
         result.append({"key": b["code"], "label": b["label"], "n": len(values), "values": values})
     return result
@@ -142,6 +286,26 @@ app.secret_key = os.environ.get("SECRET_KEY", "dev-secret-change-in-production")
 
 db.init_app(app)
 run_auto_migrate(app, db)
+
+
+def _backfill_data_source():
+    """자료구분이 비어 있는 기존 행을 CODE 접두로 채운다 (한 번만 실제로 동작, 이후엔 0건)."""
+    with app.app_context():
+        rows = Measurement.query.filter(
+            Measurement.data_source.is_(None), Measurement.code.isnot(None)
+        ).all()
+        filled = 0
+        for m in rows:
+            ds = derive_data_source(m.code)
+            if ds:
+                m.data_source = ds
+                filled += 1
+        if filled:
+            db.session.commit()
+            print(f"[backfill] data_source 채움: {filled}건")
+
+
+_backfill_data_source()
 
 
 @app.errorhandler(413)
@@ -194,25 +358,28 @@ def measurements_list():
 
 @app.route("/measurements/db")
 def measurements_db():
-    """신축 DB 관리 - 목록/입력/업로드/내보내기 (추후 접근 보안 예정)"""
-    q = Measurement.query
-    structure = request.args.get("structure")
-    if structure:
-        q = q.filter(Measurement.structure == structure)
-    year_from = request.args.get("year_from", type=int)
-    if year_from:
-        q = q.filter(Measurement.measured_year >= year_from)
-    rows = q.order_by(Measurement.id.desc()).limit(500).all()
+    """신축 DB 관리 - 목록/입력/업로드/내보내기 (추후 접근 보안 예정)
 
-    structures = [
-        s[0] for s in db.session.query(Measurement.structure).distinct()
-        if s[0]
-    ]
+    목록과 상단 4개 차트가 같은 필터를 공유한다. 필터 상태는 URL 쿼리로 남으므로
+    "목구조 · 실측값만" 같은 조회 조건을 그대로 링크로 공유할 수 있다.
+    """
+    f = _read_filters(request.args)
+    filtered = _apply_filters(Measurement.query, f)
+    matched = filtered.count()
+    rows = filtered.order_by(Measurement.id.desc()).limit(500).all()
+
+    structures = sorted(s[0] for s in db.session.query(Measurement.structure).distinct() if s[0])
     return render_template(
         "measurements_db.html",
         rows=rows,
-        structures=sorted(structures),
+        structures=structures,
+        data_sources=DATA_SOURCE_OPTIONS,
+        year_buckets=YEAR_BUCKETS,
+        filters=f,
+        filter_summary=_filter_summary(f),
+        matched=matched,
         total=Measurement.query.count(),
+        small_sample_n=SMALL_SAMPLE_N,
     )
 
 
@@ -226,8 +393,10 @@ def measurements_add():
         flash(str(e), "error")
         return redirect(url_for("measurements_db"))
 
+    code = to_str(request.form.get("code"))
     m = Measurement(
-        code=to_str(request.form.get("code")),
+        code=code,
+        data_source=to_str(request.form.get("data_source")) or derive_data_source(code),
         source=to_str(request.form.get("source")),
         built_year=to_int(request.form.get("built_year")),
         measured_year=to_int(request.form.get("measured_year")),
@@ -244,6 +413,7 @@ def measurements_add():
         test_method=to_str(request.form.get("test_method")),
         test_standard=to_str(request.form.get("test_standard")),
         technician=to_str(request.form.get("technician")),
+        note=to_str(request.form.get("note")),
         result_file=result_file,
     )
     db.session.add(m)
@@ -299,14 +469,16 @@ def measurements_export():
 
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.append(["CODE", "실측주소/출처", "준공연도", "측정연도", "연면적", "층고", "부피",
+    ws.append(["CODE", "자료구분", "실측주소/출처", "준공연도", "측정연도", "연면적", "층고", "부피",
                "A/V", "WWR", "기밀성능(ACH50)", "구조", "창종류", "용도",
-               "시험일자", "시험방법", "시험기준", "측정자"])
-    for m in Measurement.query.order_by(Measurement.id).all():
-        ws.append([m.code, m.source, m.built_year, m.measured_year, m.floor_area,
+               "시험일자", "시험방법", "시험기준", "측정자", "비고"])
+    # 화면에 걸린 필터를 그대로 반영해서 내보낸다 (보고 있는 것 = 받는 것)
+    q = _apply_filters(Measurement.query, _read_filters(request.args))
+    for m in q.order_by(Measurement.id).all():
+        ws.append([m.code, m.data_source, m.source, m.built_year, m.measured_year, m.floor_area,
                    m.floor_height, m.volume, m.av_ratio, m.wwr, m.ach50,
                    m.structure, m.window_type, m.building_use,
-                   m.test_date, m.test_method, m.test_standard, m.technician])
+                   m.test_date, m.test_method, m.test_standard, m.technician, m.note])
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
@@ -316,53 +488,63 @@ def measurements_export():
 
 @app.route("/api/measurements/chart-data")
 def api_measurements_chart_data():
-    rows = Measurement.query.all()
+    """목록과 동일한 필터를 받아 4개 차트 데이터를 만든다.
 
-    def bucket_hist(values, bin_size=1.0, max_bin=20.0):
-        buckets = {}
-        for v in values:
-            if v is None:
-                continue
-            b = min(int(v // bin_size) * bin_size, max_bin)
-            buckets[b] = buckets.get(b, 0) + 1
-        labels = sorted(buckets.keys())
-        return [f"{int(l)}~{int(l+bin_size)}" for l in labels], [buckets[l] for l in labels]
+    준공연도 추이는 자료구분(문헌/실측)별로 계열을 나눈다. 두 계열을 합쳐 하나의
+    평균으로 보여주면, 실제로는 자료 출처가 바뀐 것을 성능이 좋아진 것으로 잘못
+    읽게 되기 때문이다.
+    """
+    f = _read_filters(request.args)
+    rows = _apply_filters(Measurement.query, f).all()
 
-    ach_values = [m.ach50 for m in rows if m.ach50 is not None]
-    hist_labels, hist_counts = bucket_hist(ach_values)
-
+    # 1) 구조별 ACH50 분포 (박스플롯) - 표본 수 많은 순 상위 10개
     by_structure = {}
     for m in rows:
-        key = m.structure or "미상"
         if m.ach50 is None:
             continue
-        by_structure.setdefault(key, []).append(m.ach50)
-    structure_labels = sorted(by_structure.keys(), key=lambda k: -len(by_structure[k]))[:10]
-    structure_avg = [round(sum(by_structure[k]) / len(by_structure[k]), 2) for k in structure_labels]
-    structure_count = [len(by_structure[k]) for k in structure_labels]
+        by_structure.setdefault(m.structure or "미상", []).append(m.ach50)
+    structure_labels = sorted(by_structure, key=lambda k: -len(by_structure[k]))[:10]
+    structure_stats = [_box_stats(by_structure[k]) for k in structure_labels]
 
-    year_ach = [
-        {"x": m.built_year, "y": m.ach50}
-        for m in rows if m.built_year and m.ach50 is not None and 1900 < m.built_year <= datetime.now().year
-    ]
-    wwr_ach = [
-        {"x": m.wwr, "y": m.ach50}
-        for m in rows if m.wwr is not None and m.ach50 is not None
-    ]
-    av_ach = [
-        {"x": m.av_ratio, "y": m.ach50}
-        for m in rows if m.av_ratio is not None and m.ach50 is not None
-    ]
+    # 2) 준공연도 구간 × 자료구분 추이
+    trend_labels = [b["label"] for b in YEAR_BUCKETS]
+    trend_series = []
+    for label, matcher in (
+        (DATA_SOURCE_LITERATURE, lambda m: m.data_source == DATA_SOURCE_LITERATURE),
+        (DATA_SOURCE_FIELD, lambda m: m.data_source == DATA_SOURCE_FIELD),
+        ("전체", lambda m: True),
+    ):
+        medians, counts = [], []
+        for b in YEAR_BUCKETS:
+            vals = [
+                m.ach50 for m in rows
+                if m.ach50 is not None and m.built_year is not None and matcher(m)
+                and (b["min"] is None or m.built_year >= b["min"])
+                and (b["max"] is None or m.built_year <= b["max"])
+            ]
+            med = _median(vals)
+            medians.append(round(med, 2) if med is not None else None)
+            counts.append(len(vals))
+        if any(counts):
+            trend_series.append({"label": label, "medians": medians, "counts": counts})
 
+    def scatter(xattr):
+        return [
+            {"x": getattr(m, xattr), "y": m.ach50, "src": m.data_source or "미분류"}
+            for m in rows if getattr(m, xattr) is not None and m.ach50 is not None
+        ]
+
+    ach_values = [m.ach50 for m in rows if m.ach50 is not None]
     return jsonify({
-        "hist_labels": hist_labels,
-        "hist_counts": hist_counts,
+        "matched": len(rows),
+        "overall": _box_stats(ach_values),
         "structure_labels": structure_labels,
-        "structure_avg": structure_avg,
-        "structure_count": structure_count,
-        "year_ach": year_ach,
-        "wwr_ach": wwr_ach,
-        "av_ach": av_ach,
+        "structure_stats": structure_stats,
+        "trend_labels": trend_labels,
+        "trend_series": trend_series,
+        "wwr_ach": scatter("wwr"),
+        "av_ach": scatter("av_ratio"),
+        "small_sample_n": SMALL_SAMPLE_N,
     })
 
 
@@ -372,10 +554,25 @@ def api_measurements_groups():
     구조별/용도별 모드에서는 year_filter로 준공연도 구간을 먼저 좁힐 수 있음"""
     mode = request.args.get("mode", "year")
     year_filter = request.args.get("year_filter", "all")
-    categories = _categories_for_mode(mode, year_filter)
+    data_source = request.args.get("data_source", "all")
+    categories = _categories_for_mode(mode, year_filter, data_source)
+    # 데이터가 하나도 없는 모드는 화면에서 숨길 수 있도록 알려준다
+    # (예: 용도 필드가 전부 비어 있으면 '용도별' 탭은 빈 화면만 나온다)
+    def _has_values(column):
+        return db.session.query(Measurement.id).filter(
+            column.isnot(None), column != "", Measurement.ach50.isnot(None)
+        ).first() is not None
+
+    available = ["year"]
+    if _has_values(Measurement.structure):
+        available.append("structure")
+    if _has_values(Measurement.building_use):
+        available.append("usage")
     return jsonify({
         "mode": mode,
         "year_filter": year_filter,
+        "data_source": data_source,
+        "available_modes": available,
         "categories": [
             {"key": c["key"], "label": c["label"], "n": c["n"], "values": c["values"]}
             for c in categories
@@ -390,11 +587,12 @@ def api_measurements_diagnose():
     mode = request.args.get("mode", "year")
     category_key = request.args.get("category", "")
     year_filter = request.args.get("year_filter", "all")
+    data_source = request.args.get("data_source", "all")
     value = request.args.get("value", type=float)
     if not category_key or value is None:
         return jsonify({"error": "category와 value 파라미터가 필요합니다."}), 400
 
-    categories = _categories_for_mode(mode, year_filter)
+    categories = _categories_for_mode(mode, year_filter, data_source)
     cat = next((c for c in categories if c["key"] == category_key), None)
     if cat is None or not cat["values"]:
         return jsonify({"n": 0})
@@ -417,6 +615,8 @@ def api_measurements_diagnose():
     return jsonify({
         "n": n,
         "avg": avg,
+        "median": round(_median(values), 2),
+        "data_source": data_source,
         "value": value,
         "better_count": better_count,
         "top_percent": top_percent,
